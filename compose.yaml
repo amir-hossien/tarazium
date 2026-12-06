@@ -1,6 +1,6 @@
 services:
   postgres:
-    image: postgres:17.12
+    image: postgres:17.12@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
     environment:
       POSTGRES_DB: tarazium
       POSTGRES_USER: tarazium
@@ -16,7 +16,7 @@ services:
       retries: 12
 
   mongo:
-    image: mongo:8.0.38
+    image: mongo:8.0.38@sha256:9441accde1ef1963cd2c03f8b375d0e68fd0eec1ee087fb5735a4a688023e4f4
     environment:
       MONGO_INITDB_ROOT_USERNAME: tarazium
       MONGO_INITDB_ROOT_PASSWORD: "${MONGO_ROOT_PASSWORD:?Set MONGO_ROOT_PASSWORD}"
@@ -46,7 +46,7 @@ services:
       retries: 12
 
   rabbitmq:
-    image: rabbitmq:4.1.8-management
+    image: rabbitmq:4.1.8-management@sha256:8544248931ca3c51b79ca06378b4124b567541e700f69ee257f649d53d42eb9b
     environment:
       RABBITMQ_DEFAULT_USER: tarazium
       RABBITMQ_DEFAULT_PASS: "${RABBITMQ_PASSWORD:?Set RABBITMQ_PASSWORD}"
