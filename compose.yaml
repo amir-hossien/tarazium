@@ -1,6 +1,6 @@
 services:
   postgres:
-    image: postgres:17.6
+    image: postgres:17.12
     environment:
       POSTGRES_DB: tarazium
       POSTGRES_USER: tarazium
@@ -16,7 +16,7 @@ services:
       retries: 12
 
   mongo:
-    image: mongo:8.0.13
+    image: mongo:8.0.38
     environment:
       MONGO_INITDB_ROOT_USERNAME: tarazium
       MONGO_INITDB_ROOT_PASSWORD: "${MONGO_ROOT_PASSWORD:?Set MONGO_ROOT_PASSWORD}"
@@ -31,7 +31,7 @@ services:
       retries: 12
 
   redis:
-    image: redis:7.4.5
+    image: redis:7.4.12@sha256:6b645a37f49b0546582468706b32e71a8b7fbb5ba4583d0f9e27a8004716b738
     environment:
       REDIS_PASSWORD: "${REDIS_PASSWORD:?Set REDIS_PASSWORD}"
     command: ["sh", "-ec", "exec docker-entrypoint.sh redis-server --appendonly yes --requirepass \"$$REDIS_PASSWORD\""]
@@ -46,7 +46,7 @@ services:
       retries: 12
 
   rabbitmq:
-    image: rabbitmq:4.1.4-management
+    image: rabbitmq:4.1.8-management
     environment:
       RABBITMQ_DEFAULT_USER: tarazium
       RABBITMQ_DEFAULT_PASS: "${RABBITMQ_PASSWORD:?Set RABBITMQ_PASSWORD}"

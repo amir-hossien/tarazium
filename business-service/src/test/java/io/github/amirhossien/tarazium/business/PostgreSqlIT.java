@@ -12,7 +12,7 @@ class PostgreSqlIT {
 
     @Test
     void given_postgresql_container_when_record_is_inserted_then_jdbc_can_read_it() throws Exception {
-        try (var postgres = new PostgreSQLContainer("postgres:17.6")) {
+        try (var postgres = new PostgreSQLContainer("postgres:17.12")) {
             postgres.start();
 
             try (var connection = DriverManager.getConnection(
