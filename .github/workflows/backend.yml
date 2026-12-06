@@ -34,10 +34,15 @@ jobs:
         run: bash .github/scripts/install-security-tools.sh
       - name: Scan Git history for secrets
         run: gitleaks git --redact=100 --no-banner .
-      - name: Scan packaged backend dependencies
+      - name: Scan Maven dependencies and executable JARs
         run: |
+          set -euo pipefail
+          archives=$(mktemp -d)
+          cp api-gateway/target/*-exec.jar business-service/target/*-exec.jar "$archives/"
           trivy fs --no-progress --scanners vuln --severity HIGH,CRITICAL .
+          trivy rootfs --no-progress --scanners vuln --severity HIGH,CRITICAL "$archives"
           trivy fs --no-progress --scanners vuln --severity CRITICAL --ignore-unfixed --exit-code 1 .
+          trivy rootfs --no-progress --scanners vuln --severity CRITICAL --ignore-unfixed --exit-code 1 "$archives"
       - name: Validate Compose and scan configured images
         env:
           POSTGRES_PASSWORD: ci-placeholder
