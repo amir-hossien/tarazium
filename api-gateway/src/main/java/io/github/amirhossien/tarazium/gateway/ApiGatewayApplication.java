@@ -24,7 +24,7 @@ public class ApiGatewayApplication {
     RouteLocator businessRoutes(RouteLocatorBuilder builder, @Value("${tarazium.business.url}") URI businessUrl) {
         return builder.routes()
             .route("business-status", route -> route.path("/api/v1/status").and().method(GET)
-                .filters(filters -> filters.setPath("/internal/v1/status"))
+                .filters(filters -> filters.setPath("/internal/v1/status").filter(new UpstreamFailureFilter()))
                 .uri(businessUrl))
             .build();
     }

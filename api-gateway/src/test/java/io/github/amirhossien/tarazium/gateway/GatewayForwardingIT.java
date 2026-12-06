@@ -21,6 +21,7 @@ class GatewayForwardingIT {
                 .expectBody()
                 .jsonPath("$.service").isEqualTo("business-service")
                 .jsonPath("$.status").isEqualTo("available");
+            client.post().uri("/api/v1/status").exchange().expectStatus().isNotFound();
             client.get().uri("/internal/v1/status").exchange().expectStatus().isNotFound();
             client.get().uri("/actuator/health").exchange()
                 .expectStatus().isOk()
