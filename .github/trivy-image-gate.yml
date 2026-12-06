@@ -1,0 +1,10 @@
+vulnerabilities:
+  - id: CVE-2025-68121
+    paths:
+      - usr/local/bin/gosu
+    expired_at: 2027-01-06
+    statement: >-
+      The packaged gosu 1.19 in the PostgreSQL 17.12 and MongoDB 8.0.38
+      images switches identity and execs a command. It does not negotiate
+      TLS sessions. Tarazium maintainers should recheck upstream images for
+      a rebuilt binary before expiry.

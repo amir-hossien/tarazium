@@ -1,0 +1,79 @@
+name: Backend
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '29 3 * * 2'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      TRIVY_DB_REPOSITORY: ghcr.io/aquasecurity/trivy-db:2
+      TRIVY_JAVA_DB_REPOSITORY: ghcr.io/aquasecurity/trivy-java-db:1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+      - name: Compile, test, and package
+        run: ./mvnw --batch-mode --no-transfer-progress --strict-checksums verify
+      - name: Install verified scanner releases
+        run: bash .github/scripts/install-security-tools.sh
+      - name: Scan Git history for secrets
+        run: gitleaks git --redact=100 --no-banner .
+      - name: Scan Maven dependencies and executable JARs
+        run: |
+          set -euo pipefail
+          archives=$(mktemp -d)
+          cp api-gateway/target/*-exec.jar business-service/target/*-exec.jar "$archives/"
+          trivy fs --no-progress --scanners vuln --severity HIGH,CRITICAL .
+          trivy rootfs --no-progress --scanners vuln --severity HIGH,CRITICAL "$archives"
+          trivy fs --no-progress --scanners vuln --severity CRITICAL --ignore-unfixed --exit-code 1 .
+          trivy rootfs --no-progress --scanners vuln --severity CRITICAL --ignore-unfixed --exit-code 1 "$archives"
+      - name: Validate Compose and scan configured images
+        env:
+          POSTGRES_PASSWORD: ci-placeholder
+          MONGO_ROOT_PASSWORD: ci-placeholder
+          REDIS_PASSWORD: ci-placeholder
+          RABBITMQ_PASSWORD: ci-placeholder
+        run: |
+          set -euo pipefail
+          docker compose config --quiet
+          docker compose config --format json | jq -e '
+            [.services[] |
+              (.privileged != true) and
+              all(.ports[]?; .host_ip == "127.0.0.1" or .host_ip == "::1")
+            ] | (length > 0) and all(.[]; .)
+          '
+          images=$(docker compose config --images)
+          test -n "$images"
+          failed=0
+          while IFS= read -r image; do
+            if ! docker pull --quiet "$image"; then
+              failed=1
+              continue
+            fi
+            trivy image --no-progress --scanners vuln --severity HIGH,CRITICAL --image-src docker "$image" || failed=1
+            gate_args=()
+            case "$image" in
+              postgres:17.12@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9|mongo:8.0.38@sha256:9441accde1ef1963cd2c03f8b375d0e68fd0eec1ee087fb5735a4a688023e4f4)
+                gate_args+=(--ignorefile .github/trivy-image-gate.yml)
+                ;;
+            esac
+            trivy image --no-progress --scanners vuln --severity CRITICAL --ignore-unfixed --exit-code 1 \
+              --image-src docker "${gate_args[@]}" "$image" || failed=1
+          done <<< "$images"
+          exit "$failed"
