@@ -46,7 +46,7 @@ services:
       retries: 12
 
   rabbitmq:
-    image: rabbitmq:4.1.8-management@sha256:8544248931ca3c51b79ca06378b4124b567541e700f69ee257f649d53d42eb9b
+    image: rabbitmq:4.4.1-management@sha256:d74949457982b2e9d353f8c983f6b490b3b19b83c75209761c338df4c886fc52
     environment:
       RABBITMQ_DEFAULT_USER: tarazium
       RABBITMQ_DEFAULT_PASS: "${RABBITMQ_PASSWORD:?Set RABBITMQ_PASSWORD}"
