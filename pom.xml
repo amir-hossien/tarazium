@@ -22,7 +22,7 @@
 
     <properties>
         <java.version>25</java.version>
-        <spring-cloud.version>2025.1.5</spring-cloud.version>
+        <spring-cloud.version>2026.0.0</spring-cloud.version>
         <maven-compiler-plugin.version>3.14.1</maven-compiler-plugin.version>
         <maven-surefire-plugin.version>3.5.4</maven-surefire-plugin.version>
         <maven-failsafe-plugin.version>3.5.4</maven-failsafe-plugin.version>
