@@ -178,6 +178,29 @@ def ubuntu_candidates(soname):
     return sorted(name for name in matches if re.fullmatch(r"[a-z0-9][a-z0-9+.-]*", name))
 
 
+def official_noble_candidate(policy, version, mirror_list=Path("/etc/apt/apt-mirrors.txt")):
+    """Check the selected version's APT source, including GitHub's official mirror list."""
+    official_url = r"https?://(?:[a-z0-9.-]+\.)?ubuntu\.com/ubuntu/?"
+    candidate = re.search(
+        rf"(?m)^[ \t]*(?:\*\*\*[ \t]*)?{re.escape(version)}[ \t]+\d+[ \t]*\n"
+        r"((?:[ \t]+\d+[ \t]+[^\n]*\n?)*)",
+        policy,
+    )
+    if not candidate:
+        return False
+    sources = re.findall(
+        r"(?m)^[ \t]*\d+[ \t]+(\S+)[ \t]+noble(?:-(?:updates|security|backports))?/",
+        candidate[1],
+    )
+    if any(re.fullmatch(official_url, source) for source in sources):
+        return True
+    if f"mirror+file:{mirror_list}" not in sources or not mirror_list.is_file():
+        return False
+    mirrors = [line.split()[0] for line in mirror_list.read_text(encoding="utf-8").splitlines()
+               if line.strip() and not line.lstrip().startswith("#")]
+    return bool(mirrors) and all(re.fullmatch(official_url, mirror) for mirror in mirrors)
+
+
 def repair(report, soname, refresh):
     apt_sources = ("-o", "Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources",
                    "-o", "Dir::Etc::sourceparts=-")
@@ -204,11 +227,7 @@ def repair(report, soname, refresh):
     if not match:
         raise SetupFailure(f"No APT candidate exists for {package}")
     version = match[1]
-    candidate = re.search(rf"(?m)^\s*(?:\*\*\*\s*)?{re.escape(version)}\s+\d+\s*\n((?:\s+\d+ .+\n?)*)", policy.stdout)
-    if not candidate or not re.search(
-        r"https?://(?:[a-z0-9.-]+\.)?ubuntu\.com/\S*\s+noble(?:-(?:updates|security|backports))?/",
-        candidate[1],
-    ):
+    if not official_noble_candidate(policy.stdout, version):
         raise SetupFailure(f"APT candidate for {package} is not from a verified Ubuntu Noble source")
     with tempfile.TemporaryDirectory() as work:
         download = execute(report, "package verification", f"apt-get download {package}", "apt-get",
