@@ -14,6 +14,8 @@ from urllib.request import Request, urlopen
 import xml.etree.ElementTree as ET
 import zlib
 
+from android_preflight import known_error, publish
+
 IMAGE = "system-images;android-34;default;x86_64"
 SERIAL = "emulator-5554"
 APPIUM_URL = "http://127.0.0.1:4723"
@@ -155,7 +157,7 @@ def main():
     environment = {}
     kvm_passed = False
     error_type = None
-    failure_command = None
+    failure_reason = None
     status = "FAIL"
     started = time.monotonic()
     stage = "KVM preflight"
@@ -263,10 +265,7 @@ def main():
     except Exception as error:
         # Command output, exception messages and service logs can contain raw payloads.
         error_type = type(error).__name__
-        if isinstance(error, (subprocess.CalledProcessError, subprocess.TimeoutExpired)):
-            command = Path(error.cmd[0]).name
-            if command in {"adb", "appium", "avdmanager", "emulator", "npm", "sdkmanager", "sudo"}:
-                failure_command = command
+        failure_reason = known_error(error)
         status = "FAIL"
     finally:
         lines = [
@@ -308,9 +307,14 @@ def main():
                 f"{bool(appium_result.get('session_closed'))}"
             )
         if error_type:
-            lines.append(f"- Failure type `{error_type}`" + (f" in `{failure_command}`" if failure_command else ""))
-        with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a") as summary:
-            summary.write("\n".join(lines) + "\n")
+            publish([
+                f"Execution stage: {stage} | {error_type} | {failure_reason}",
+                f"CPU virtualization flag: {environment.get('virtualization_flag')}",
+                f"/dev/kvm character device: {environment.get('kvm_character_device')}",
+                f"/dev/kvm read/write: {environment.get('kvm_read_write')}",
+                f"Emulator acceleration verified: {kvm_passed}",
+            ])
+        publish(lines)
     return 0 if status == "PASS" else 1
 
 
