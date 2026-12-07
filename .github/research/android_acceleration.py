@@ -5,23 +5,18 @@ from pathlib import Path
 import pwd
 import re
 import stat
-import subprocess
 
 from android_preflight import known_error, publish
+from android_runtime import SetupFailure, execute, package_revisions, verify_runtime
 
 KVM = Path("/dev/kvm")
 KVM_RULE = 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"\n'
 
 
-class SetupFailure(Exception):
-    """Carries a fixed, safe diagnostic for public CI output."""
-
-
-def execute(*command, seconds=25, input_text=None):
-    return subprocess.run(
-        command, input=input_text, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        text=True, errors="replace", timeout=seconds, check=False,
-    )
+class Diagnostics(list):
+    def append(self, line):
+        super().append(line)
+        publish([line])
 
 
 def inspect_kvm():
@@ -88,11 +83,19 @@ def interpret_acceleration(result):
 
 
 def main():
-    report = ["## Android Emulator acceleration prerequisites"]
+    report = Diagnostics()
+    report.append("## Android Emulator startup and KVM diagnostics")
     stage = "resolve Android SDK"
     try:
         sdk, sdkmanager, source = find_sdk()
         report.append(f"- SDK resolved from {source}, explicit sdkmanager executable available")
+
+        stage = "inspect CPU virtualization"
+        flags = Path("/proc/cpuinfo").read_text(encoding="utf-8")
+        has_virtualization = bool(re.search(r"(?m)^flags\s*:.*\b(?:vmx|svm)\b", flags))
+        report.append(f"- CPU virtualization flag: {has_virtualization}")
+        if not has_virtualization:
+            raise SetupFailure("The runner CPU does not expose a virtualization flag")
 
         stage = "inspect KVM before setup"
         before, _ = inspect_kvm()
@@ -105,7 +108,7 @@ def main():
             (("sudo", "-n", "udevadm", "trigger", "--name-match=kvm"), None),
             (("sudo", "-n", "udevadm", "settle", "--timeout=15"), None),
         ):
-            result = execute(*command, input_text=contents)
+            result = execute(report, stage, " ".join(command[2:4]), *command, input_text=contents)
             if result.returncode:
                 raise SetupFailure(f"Documented KVM setup command {' '.join(command[2:4])} exited {result.returncode}")
 
@@ -120,25 +123,24 @@ def main():
         report.append("- /dev/kvm read/write open: PASS")
 
         stage = "install official emulator package"
-        result = execute(str(sdkmanager), f"--sdk_root={sdk}", "--install", "emulator",
-                         input_text="", seconds=240)
-        report.append(f"- sdkmanager --install emulator exit: {result.returncode}")
-        if result.returncode:
-            raise SetupFailure(installation_reason(result.stdout))
         emulator = sdk / "emulator" / "emulator"
         if not emulator.is_file() or not os.access(emulator, os.X_OK):
-            raise SetupFailure("SDK Manager completed, but the explicit Emulator executable is missing or not executable")
+            result = execute(report, stage, "sdkmanager --install emulator", str(sdkmanager),
+                             f"--sdk_root={sdk}", "--install", "emulator", input_text="", seconds=240)
+            if result.returncode:
+                raise SetupFailure(installation_reason(result.stdout + "\n" + result.stderr))
+        if not emulator.is_file() or not os.access(emulator, os.X_OK):
+            raise SetupFailure("The explicit official Emulator executable is missing or not executable")
         report.append("- Official Android Emulator installed: PASS")
+        stage = "verify installed SDK metadata"
+        package_revisions(report, sdk, sdkmanager)
 
-        stage = "read installed emulator version"
-        version = execute(str(emulator), "-version")
-        match = re.search(r"Android emulator version ([0-9]+(?:\.[0-9]+)+)", version.stdout, re.I)
-        if version.returncode or not match:
-            raise SetupFailure(f"Emulator version could not be verified (exit {version.returncode})")
-        report.append(f"- Emulator version: {match[1]}")
+        stage = "diagnose and verify emulator launcher"
+        library_path = verify_runtime(report, emulator)
 
         stage = "verify emulator acceleration"
-        result = execute(str(emulator), "-accel-check")
+        result = execute(report, stage, "emulator -accel-check", str(emulator), "-accel-check",
+                         library_path=library_path)
         code, outcome = interpret_acceleration(result)
         report.append(f"- Emulator acceleration check: process exit={result.returncode}, acceleration status={code}, {outcome}")
         if result.returncode != 0 or code != 0 or outcome != "KVM reported usable":
@@ -150,8 +152,6 @@ def main():
         report.append(f"- Failure at {stage}: {type(error).__name__} | {reason}")
         report.append("- Overall result: FAIL")
         return 1
-    finally:
-        publish(report)
 
 
 if __name__ == "__main__":

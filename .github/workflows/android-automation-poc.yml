@@ -6,6 +6,7 @@ on:
       - .github/workflows/android-automation-poc.yml
       - .github/research/android_preflight.py
       - .github/research/android_acceleration.py
+      - .github/research/android_runtime.py
 
 permissions: {}
 concurrency:
@@ -17,10 +18,10 @@ jobs:
     permissions:
       contents: read
     runs-on: ubuntu-24.04
-    timeout-minutes: 8
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Install Android Emulator and verify KVM
+      - name: Diagnose Emulator startup and verify KVM
         run: python3 .github/research/android_acceleration.py
