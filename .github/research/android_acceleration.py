@@ -82,7 +82,7 @@ def interpret_acceleration(result):
     return code, outcome
 
 
-def main():
+def main(after_acceleration=None):
     report = Diagnostics()
     report.append("## Android Emulator startup and KVM diagnostics")
     stage = "resolve Android SDK"
@@ -151,6 +151,9 @@ def main():
         report.append(f"- Emulator acceleration check: process exit={result.returncode}, acceleration status={code}, {outcome}")
         if result.returncode != 0 or code != 0 or outcome != "KVM reported usable":
             raise SetupFailure("The emulator did not confirm usable KVM acceleration")
+        if after_acceleration is not None:
+            stage = "Android boot and Settings smoke test"
+            after_acceleration(report, sdk, sdkmanager, emulator, library_path)
         report.append("- Overall result: PASS")
         return 0
     except Exception as error:

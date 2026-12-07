@@ -7,6 +7,8 @@ on:
       - .github/research/android_preflight.py
       - .github/research/android_acceleration.py
       - .github/research/android_runtime.py
+      - .github/research/android_boot.py
+      - .github/research/android_automation_poc.py
 
 permissions: {}
 concurrency:
@@ -14,14 +16,14 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  acceleration:
+  android-settings:
     permissions:
       contents: read
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 18
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Diagnose Emulator startup and verify KVM
-        run: python3 .github/research/android_acceleration.py
+      - name: Boot Android 14 and verify Settings automation
+        run: python3 .github/research/android_boot.py
