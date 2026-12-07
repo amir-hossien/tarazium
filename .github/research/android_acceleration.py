@@ -139,6 +139,12 @@ def main():
         library_path = verify_runtime(report, emulator)
 
         stage = "verify emulator acceleration"
+        _, access = inspect_kvm()
+        if not access:
+            raise SetupFailure("The job user lost /dev/kvm read/write access before acceleration verification")
+        descriptor = os.open(KVM, os.O_RDWR | os.O_CLOEXEC)
+        os.close(descriptor)
+        report.append("- /dev/kvm read/write open before acceleration check: PASS")
         result = execute(report, stage, "emulator -accel-check", str(emulator), "-accel-check",
                          library_path=library_path)
         code, outcome = interpret_acceleration(result)

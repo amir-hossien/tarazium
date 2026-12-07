@@ -1,11 +1,13 @@
 """Diagnose the official Linux Emulator launcher and repair verified runtime gaps."""
 import gzip
 import os
+import posixpath
 from pathlib import Path
 import re
 import shutil
 import subprocess
 import tempfile
+import tarfile
 import time
 from urllib.request import urlopen
 import xml.etree.ElementTree as ET
@@ -178,9 +180,61 @@ def ubuntu_candidates(soname):
     return sorted(name for name in matches if re.fullmatch(r"[a-z0-9][a-z0-9+.-]*", name))
 
 
-def official_noble_candidate(policy, version, mirror_list=Path("/etc/apt/apt-mirrors.txt")):
-    """Check the selected version's APT source, including GitHub's official mirror list."""
-    official_url = r"https?://(?:[a-z0-9.-]+\.)?ubuntu\.com/ubuntu/?"
+NOBLE_SUITES = {"noble", "noble-updates", "noble-security", "noble-backports"}
+UBUNTU_COMPONENTS = {"main", "restricted", "universe", "multiverse"}
+RUNNER_MIRRORS = Path("/etc/apt/apt-mirrors.txt")
+UBUNTU_SOURCES = Path("/etc/apt/sources.list.d/ubuntu.sources")
+UBUNTU_URL = re.compile(r"https?://(?:[a-z0-9-]+\.)*ubuntu\.com/ubuntu/?")
+
+
+def trusted_ubuntu_uri(uri, mirror_list):
+    if UBUNTU_URL.fullmatch(uri):
+        return True
+    # APT can normalize the mirror method URI with a trailing slash in policy output.
+    if uri.rstrip("/") != f"mirror+file:{mirror_list}":
+        return False
+    try:
+        records = [line.split() for line in mirror_list.read_text(encoding="utf-8").splitlines()
+                   if line.strip() and not line.lstrip().startswith("#")]
+    except (OSError, UnicodeError):
+        return False
+    return bool(records) and all(
+        UBUNTU_URL.fullmatch(record[0])
+        and (len(record) == 1 or (len(record) == 2 and re.fullmatch(r"priority:[0-9]+", record[1])))
+        for record in records
+    )
+
+
+def trusted_ubuntu_sources(text, mirror_list=RUNNER_MIRRORS):
+    """Validate all configured sources before APT resolves transitive dependencies."""
+    uncommented = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+    sections = re.split(r"(?:\n[ \t]*){2,}", uncommented.strip())
+    for section in sections:
+        fields = {}
+        for line in section.splitlines():
+            key, separator, value = line.partition(":")
+            if not separator or key in fields or key not in {
+                "Types", "URIs", "Suites", "Components", "Signed-By", "Architectures",
+            }:
+                return False
+            fields[key] = value.split()
+        if not fields:
+            return False
+        if fields.get("Types") != ["deb"] or fields.get("Signed-By") != [
+            "/usr/share/keyrings/ubuntu-archive-keyring.gpg"
+        ]:
+            return False
+        if not fields.get("Suites") or not set(fields["Suites"]) <= NOBLE_SUITES:
+            return False
+        if not fields.get("Components") or not set(fields["Components"]) <= UBUNTU_COMPONENTS:
+            return False
+        if not fields.get("URIs") or not all(trusted_ubuntu_uri(uri, mirror_list) for uri in fields["URIs"]):
+            return False
+    return True
+
+
+def official_noble_candidate(policy, version, mirror_list=RUNNER_MIRRORS):
+    """Validate the selected version's package-index rows, ignoring the dpkg status row."""
     candidate = re.search(
         rf"(?m)^[ \t]*(?:\*\*\*[ \t]*)?{re.escape(version)}[ \t]+\d+[ \t]*\n"
         r"((?:[ \t]+\d+[ \t]+[^\n]*\n?)*)",
@@ -188,21 +242,44 @@ def official_noble_candidate(policy, version, mirror_list=Path("/etc/apt/apt-mir
     )
     if not candidate:
         return False
-    sources = re.findall(
-        r"(?m)^[ \t]*\d+[ \t]+(\S+)[ \t]+noble(?:-(?:updates|security|backports))?/",
-        candidate[1],
-    )
-    if any(re.fullmatch(official_url, source) for source in sources):
-        return True
-    if f"mirror+file:{mirror_list}" not in sources or not mirror_list.is_file():
-        return False
-    mirrors = [line.split()[0] for line in mirror_list.read_text(encoding="utf-8").splitlines()
-               if line.strip() and not line.lstrip().startswith("#")]
-    return bool(mirrors) and all(re.fullmatch(official_url, mirror) for mirror in mirrors)
+    rows = [line.split()[1:] for line in candidate[1].splitlines()]
+    sources = [row for row in rows if row != ["/var/lib/dpkg/status"]]
+    for row in sources:
+        if len(row) != 4 or row[2:] != ["amd64", "Packages"]:
+            return False
+        uri, distribution = row[:2]
+        suite, _, component = distribution.partition("/")
+        if suite not in NOBLE_SUITES or component not in UBUNTU_COMPONENTS:
+            return False
+        if not trusted_ubuntu_uri(uri, mirror_list):
+            return False
+    return bool(sources)
+
+
+def archive_supplies_library(payload, soname):
+    """Verify a regular library or an in-package link to one, without extracting the archive."""
+    members = {posixpath.normpath(member.name): member for member in payload}
+    for directory in ("usr/lib/x86_64-linux-gnu", "lib/x86_64-linux-gnu"):
+        path = f"{directory}/{soname}"
+        seen = set()
+        while path in members and path not in seen:
+            seen.add(path)
+            member = members[path]
+            if member.isfile():
+                return member.size > 0
+            if member.issym():
+                path = posixpath.normpath(posixpath.join(posixpath.dirname(path), member.linkname))
+            elif member.islnk():
+                path = posixpath.normpath(member.linkname)
+            else:
+                break
+            if posixpath.dirname(path) != directory:
+                break
+    return False
 
 
 def repair(report, soname, refresh):
-    apt_sources = ("-o", "Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources",
+    apt_sources = ("-o", f"Dir::Etc::sourcelist={UBUNTU_SOURCES}",
                    "-o", "Dir::Etc::sourceparts=-")
     release = Path("/etc/os-release").read_text(encoding="utf-8")
     if not re.search(r'(?m)^ID="?ubuntu"?$', release) or not re.search(r'(?m)^VERSION_CODENAME="?noble"?$', release):
@@ -210,9 +287,9 @@ def repair(report, soname, refresh):
     machine = execute(report, "package resolution", "dpkg --print-architecture", "dpkg", "--print-architecture")
     if machine.stdout.strip() != "amd64":
         raise SetupFailure("Runtime package remediation is restricted to amd64")
+    if not trusted_ubuntu_sources(UBUNTU_SOURCES.read_text(encoding="utf-8")):
+        raise SetupFailure("Runner Ubuntu repository configuration could not be verified")
     if refresh:
-        if not Path("/etc/apt/sources.list.d/ubuntu.sources").is_file():
-            raise SetupFailure("Runner Ubuntu repository configuration could not be verified")
         update = execute(report, "package resolution", "apt-get update Ubuntu sources", "sudo", "-n",
                          "apt-get", *apt_sources, "update", seconds=90)
         if update.returncode:
@@ -236,17 +313,34 @@ def repair(report, soname, refresh):
         if download.returncode or len(archives) != 1:
             raise SetupFailure(f"Could not download the verified Ubuntu package {package}")
         archive = archives[0]
-        contents = execute(report, "package verification", f"dpkg-deb contents {package}",
-                           "dpkg-deb", "--contents", str(archive))
-        if contents.returncode or not re.search(rf"/{re.escape(soname)}(?=\s|$)", contents.stdout):
-            raise SetupFailure(f"Ubuntu package {package} does not contain {soname}")
+        metadata = execute(report, "package verification", f"dpkg-deb fields {package}",
+                           "dpkg-deb", "--field", str(archive), "Package", "Version", "Architecture")
+        fields = dict(line.split(": ", 1) for line in metadata.stdout.splitlines() if ": " in line)
+        if metadata.returncode or fields != {"Package": package, "Version": version, "Architecture": "amd64"}:
+            raise SetupFailure("Downloaded Ubuntu package metadata does not match the verified candidate")
+        archive_data = Path(work) / "package.tar"
+        with archive_data.open("wb") as stream:
+            contents = subprocess.run(
+                ["dpkg-deb", "--fsys-tarfile", str(archive)], stdout=stream, stderr=subprocess.PIPE,
+                timeout=25, check=False,
+            )
+        report.append(f"- package verification | dpkg-deb --fsys-tarfile {package} | exit {contents.returncode}")
+        if contents.returncode:
+            raise SetupFailure(f"Could not inspect the verified Ubuntu package {package}")
+        with tarfile.open(archive_data) as payload:
+            if not archive_supplies_library(payload, soname):
+                raise SetupFailure(f"Ubuntu package {package} does not supply {soname} as a valid file or link")
         report.append(f"- Remediation: official Ubuntu Noble {package} {version} provides {soname}")
         result = execute(report, "runtime remediation", f"apt-get install {package}", "sudo", "-n",
                          "apt-get", *apt_sources, "install", "-y", "--no-install-recommends",
                          str(archive), seconds=95)
         if result.returncode:
             raise SetupFailure(f"Installation failed for Ubuntu package {package}")
-    report.append(f"- Remediation result: {package} installed")
+    installed = execute(report, "package verification", f"dpkg-query installed {package}",
+                        "dpkg-query", "-W", "-f=${Status}\t${Version}", package)
+    if installed.returncode or installed.stdout.strip() != f"install ok installed\t{version}":
+        raise SetupFailure(f"dpkg did not verify installation of {package} {version}")
+    report.append(f"- Remediation result: {package} {version} installed")
 
 
 def verify_runtime(report, emulator):
@@ -284,4 +378,12 @@ def verify_runtime(report, emulator):
             refreshed = True
         repaired.add(soname)
         unresolved = inspect_binaries(report, emulator)
-        report.append(f"- Dependency recheck: {soname} still unresolved by ldd={soname in unresolved}")
+        backend = emulator.parent / "qemu/linux-x86_64/qemu-system-x86_64"
+        links = execute(report, "dependency recheck", f"ldd confirms {soname}", "ldd", str(backend),
+                        library_path=bundled_library_path(emulator))
+        resolved = links.returncode == 0 and bool(re.search(
+            rf"(?m)^\s*{re.escape(soname)}\s+=>\s+/\S+\s+\(", links.stdout
+        ))
+        report.append(f"- Dependency recheck: {soname} resolved by QEMU ldd={resolved}")
+        if not resolved:
+            raise SetupFailure(f"The QEMU dependency check did not confirm {soname} was resolved")
