@@ -129,12 +129,24 @@ def stop_emulator(report, environment, adb, emulator):
                     break
                 except subprocess.TimeoutExpired:
                     continue
+        try:
+            os.killpg(emulator.pid, 0)
+        except ProcessLookupError:
+            report.append("- Emulator process group is gone: PASS")
+        else:
+            try:
+                os.killpg(emulator.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                report.append("- Emulator process group is gone: PASS")
+            else:
+                clean = False
+                report.append("- Emulator process group required forced cleanup")
         report.append(f"- Emulator cleanup: {'clean ADB console shutdown' if clean else 'clean shutdown not verified'}; "
                       f"launcher exited={emulator.poll() is not None}")
     return clean
 
 
-def boot_settings(report, sdk, sdkmanager, emulator, library_path):
+def boot_settings(report, sdk, sdkmanager, emulator, library_path, after_boot=None):
     platform = sdk / "platform-tools/adb"
     avdmanager = sdkmanager.with_name("avdmanager")
     for binary, name in ((platform, "ADB"), (avdmanager, "avdmanager")):
@@ -191,11 +203,14 @@ def boot_settings(report, sdk, sdkmanager, emulator, library_path):
                         raise SetupFailure("Package Manager could not verify Android Settings")
                     checked(environment, "wake Android", *adb, "shell", "input", "keyevent", "KEYCODE_WAKEUP")
                     checked(environment, "dismiss emulator keyguard", *adb, "shell", "wm", "dismiss-keyguard")
-                    home = capture(report, environment, adb, scratch, "settings-home", "android.settings.SETTINGS")
-                    display = capture(report, environment, adb, scratch, "settings-display", "android.settings.DISPLAY_SETTINGS")
-                    if home[0] == display[0] or home[1] == display[1]:
-                        raise SetupFailure("Settings navigation did not produce two distinct screenshot and hierarchy states")
-                    report.append("- Settings → Display navigation: PASS, different PNG digests and Settings node signatures")
+                    if after_boot is not None:
+                        after_boot(report, environment, scratch)
+                    else:
+                        home = capture(report, environment, adb, scratch, "settings-home", "android.settings.SETTINGS")
+                        display = capture(report, environment, adb, scratch, "settings-display", "android.settings.DISPLAY_SETTINGS")
+                        if home[0] == display[0] or home[1] == display[1]:
+                            raise SetupFailure("Settings navigation did not produce two distinct screenshot and hierarchy states")
+                        report.append("- Settings → Display navigation: PASS, different PNG digests and Settings node signatures")
                     completed = True
                 finally:
                     clean = stop_emulator(report, environment, adb, emulator_process)
@@ -217,9 +232,10 @@ def boot_settings(report, sdk, sdkmanager, emulator, library_path):
                     raise SetupFailure("Android checks passed, but clean Emulator shutdown could not be verified")
         finally:
             checked(environment, "stop ADB server", str(platform), "kill-server")
+            report.append("- ADB server shutdown: PASS")
     if scratch.exists():
         raise SetupFailure("Temporary AVD and captures were not removed")
-    report.append("- Temporary AVD, screenshots and XML removed: PASS")
+    report.append("- Temporary AVD and test files removed: PASS")
 
 
 if __name__ == "__main__":
