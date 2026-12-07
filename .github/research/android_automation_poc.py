@@ -14,22 +14,16 @@ from urllib.request import Request, urlopen
 import xml.etree.ElementTree as ET
 import zlib
 
-EVIDENCE = Path("android-evidence")
 IMAGE = "system-images;android-34;default;x86_64"
 SERIAL = "emulator-5554"
 APPIUM_URL = "http://127.0.0.1:4723"
 
 
 def run(*args, seconds=30, input_text=None):
-    print("+", *args, flush=True)
     return subprocess.run(
         args, input=input_text, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         text=True, timeout=seconds, check=True,
     ).stdout.strip()
-
-
-def save(name, value):
-    (EVIDENCE / name).write_text(json.dumps(value, indent=2) + "\n")
 
 
 def adb(*args, seconds=30):
@@ -59,15 +53,15 @@ def verify_png(path):
         raise ValueError(f"{path}: incomplete PNG")
 
 
-def capture(name):
-    png = EVIDENCE / f"{name}.png"
+def capture(evidence, name):
+    png = evidence / f"{name}.png"
     with png.open("wb") as stream:
         subprocess.run(["adb", "-s", SERIAL, "exec-out", "screencap", "-p"],
-                       stdout=stream, check=True, timeout=25)
+                       stdout=stream, stderr=subprocess.PIPE, check=True, timeout=25)
     verify_png(png)
     device_xml = f"/sdcard/{name}.xml"
     adb("shell", "uiautomator", "dump", device_xml)
-    path = EVIDENCE / f"{name}.xml"
+    path = evidence / f"{name}.xml"
     adb("pull", device_xml, str(path))
     root = ET.parse(path).getroot()
     nodes = root.findall(".//node")
@@ -84,10 +78,10 @@ def appium(method, endpoint, payload=None, seconds=45):
         return json.load(response)["value"]
 
 
-def test_appium(binary, log):
+def test_appium(binary, log, evidence, result):
     import base64
 
-    result = {"status": "FAIL", "session_closed": False}
+    result.update(status="FAIL", session_closed=False)
     session = None
     with log.open("wb") as output, subprocess.Popen(
         [str(binary), "--address", "127.0.0.1", "--port", "4723"],
@@ -133,7 +127,7 @@ def test_appium(binary, log):
             else:
                 raise RuntimeError("Appium did not reach Display settings")
             result["display_navigation"] = True
-            shot = EVIDENCE / "settings-appium.png"
+            shot = evidence / "settings-appium.png"
             shot.write_bytes(base64.b64decode(appium("GET", path + "/screenshot"), validate=True))
             verify_png(shot)
             result["screenshot_bytes"] = shot.stat().st_size
@@ -147,7 +141,6 @@ def test_appium(binary, log):
                 result["status"] = "FAIL"
                 raise
             finally:
-                save("appium-test-report.json", result)
                 server.terminate()
                 try:
                     server.wait(timeout=10)
@@ -156,22 +149,22 @@ def test_appium(binary, log):
 
 
 def main():
-    EVIDENCE.mkdir(exist_ok=True)
-    versions = {}
     boot = {"status": "NOT TESTED"}
     capture_results = {}
+    appium_result = {}
+    environment = {}
+    kvm_passed = False
+    error_type = None
+    failure_command = None
     status = "FAIL"
     started = time.monotonic()
     stage = "KVM preflight"
-    save("appium-test-report.json", {"status": "NOT TESTED"})
     try:
         cpu = Path("/proc/cpuinfo").read_text()
         memory = Path("/proc/meminfo").read_text()
         kvm = Path("/dev/kvm")
         disk = shutil.disk_usage(".")
         environment = {
-            "runner": os.environ.get("RUNNER_OS"), "sha": os.environ.get("GITHUB_SHA"),
-            "image_os": os.environ.get("ImageOS"), "image_version": os.environ.get("ImageVersion"),
             "cpu_count": os.cpu_count(), "virtualization_flag": bool(re.search(r"\b(vmx|svm)\b", cpu)),
             "memory_available_kib": int(re.search(r"MemAvailable:\s+(\d+)", memory)[1]),
             "memory_total_kib": int(re.search(r"MemTotal:\s+(\d+)", memory)[1]),
@@ -179,41 +172,42 @@ def main():
             "kvm_character_device": kvm.exists() and stat.S_ISCHR(kvm.stat().st_mode),
             "kvm_initial_read_write": os.access(kvm, os.R_OK | os.W_OK),
         }
-        save("environment-report.json", environment)
         if not environment["virtualization_flag"] or not environment["kvm_character_device"]:
             raise RuntimeError("Required Linux KVM capability is absent")
         if not environment["kvm_initial_read_write"]:
             run("sudo", "-n", "chgrp", str(os.getgid()), str(kvm))
             run("sudo", "-n", "chmod", "0660", str(kvm))
         environment["kvm_read_write"] = os.access(kvm, os.R_OK | os.W_OK)
-        try:
-            environment["acceleration"] = run("emulator", "-accel-check")
-        except subprocess.CalledProcessError as error:
-            environment["acceleration"] = error.stdout.strip()
-            raise
-        finally:
-            save("environment-report.json", environment)
-        if not environment["kvm_read_write"] or not re.search(
-            r"(?m)^accel:\s*0\s*\n.*KVM.*\bis usable\b", environment["acceleration"]
-        ):
+        acceleration = run("emulator", "-accel-check")
+        kvm_passed = environment["kvm_read_write"] and bool(re.search(
+            r"(?m)^accel:\s*0\s*\n.*\bKVM\b.*\b(?:is usable|installed and usable)\b",
+            acceleration,
+        ))
+        if not kvm_passed:
             raise RuntimeError("KVM acceleration did not pass")
-        stage = "SDK and Appium installation"
-        versions.update(sdkmanager=run("sdkmanager", "--version"), adb=run("adb", "version"),
-                        emulator=run("emulator", "-version").splitlines()[0],
-                        java=run("java", "-version"), node=run("node", "--version"), system_image=IMAGE)
+        stage = "Android SDK version checks"
+        for command in [("sdkmanager", "--version"), ("adb", "version"), ("emulator", "-version")]:
+            run(*command)
+        stage = "Android SDK image installation"
         run("sdkmanager", IMAGE, seconds=230)
         with tempfile.TemporaryDirectory() as work:
             scratch = Path(work)
+            evidence = scratch / "evidence"
+            evidence.mkdir()
             os.environ["APPIUM_HOME"] = str(scratch / "appium-home")
+            os.environ["npm_config_cache"] = str(scratch / "npm-cache")
+            os.environ["XDG_CACHE_HOME"] = str(scratch / "cache")
             avd_home = scratch / "avd"
             avd_home.mkdir()
             os.environ["ANDROID_AVD_HOME"] = str(avd_home)
+            stage = "Appium installation"
             run("npm", "install", "--prefix", work, "--no-audit", "--no-fund", "appium@4.0.2", seconds=130)
             binary = scratch / "node_modules/.bin/appium"
             run(str(binary), "driver", "install", "uiautomator2@10.6.0", seconds=110)
-            versions.update(appium=run(str(binary), "--version"),
-                            appium_drivers=run(str(binary), "driver", "list", "--installed"))
-            print(run(str(binary), "driver", "doctor", "uiautomator2", seconds=45), flush=True)
+            stage = "Appium driver diagnostics"
+            run(str(binary), "driver", "doctor", "uiautomator2", seconds=45)
+            appium_result["diagnostics"] = "PASS"
+            stage = "AVD creation"
             run("avdmanager", "create", "avd", "--name", "tarazium-poc", "--package", IMAGE,
                 "--device", "pixel_2", input_text="no\n")
             stage = "Accelerated emulator boot"
@@ -252,46 +246,73 @@ def main():
                         if "Status: ok" not in launch:
                             raise RuntimeError(launch)
                         time.sleep(2)
-                        capture_results[name] = capture(name)
-                    if (EVIDENCE / "settings-home.xml").read_bytes() == (EVIDENCE / "settings-secondary.xml").read_bytes():
+                        capture_results[name] = capture(evidence, name)
+                    if (evidence / "settings-home.xml").read_bytes() == (evidence / "settings-secondary.xml").read_bytes():
                         raise RuntimeError("Settings screens have identical hierarchies")
                     adb("shell", "am", "force-stop", "com.android.settings")
                     stage = "Appium"
-                    test_appium(binary, scratch / "appium.log")
+                    test_appium(binary, scratch / "appium.log", evidence, appium_result)
                     status = "PASS"
                 finally:
-                    boot["elapsed_until_cleanup_seconds"] = round(time.monotonic() - boot_start, 2)
                     emulator.terminate()
                     try:
                         emulator.wait(timeout=15)
                     except subprocess.TimeoutExpired:
                         emulator.kill()
-                    if status != "PASS":
-                        print((scratch / "emulator.log").read_text(errors="replace")[-6000:], flush=True)
-                        if (scratch / "appium.log").exists():
-                            print((scratch / "appium.log").read_text(errors="replace")[-4000:], flush=True)
-    except subprocess.CalledProcessError as error:
-        print((error.stdout or "")[-4000:], flush=True)
-        raise
+                        emulator.wait(timeout=5)
+    except Exception as error:
+        # Command output, exception messages and service logs can contain raw payloads.
+        error_type = type(error).__name__
+        if isinstance(error, (subprocess.CalledProcessError, subprocess.TimeoutExpired)):
+            command = Path(error.cmd[0]).name
+            if command in {"adb", "appium", "avdmanager", "emulator", "npm", "sdkmanager", "sudo"}:
+                failure_command = command
+        status = "FAIL"
     finally:
-        save("tool-versions.json", versions)
-        save("emulator-boot-report.json", boot)
         lines = [
             "# Tarazium Android runner smoke test", "", f"Overall status **{status}**", "",
-            f"- Last stage reached `{stage}`",
-            f"- Job commit `{os.environ.get('GITHUB_SHA', 'local')}`",
-            f"- Script elapsed seconds {round(time.monotonic() - started, 2)}",
-            f"- Emulator boot {boot['status']}",
-            f"- Android evidence {json.dumps(capture_results, sort_keys=True)}",
+            f"- Last stage reached **{stage}**",
+            f"- KVM **{'PASS' if kvm_passed else 'FAIL'}**",
+            f"- Emulator boot **{boot['status']}**",
+            f"- UI Automator screens validated **{len(capture_results)}/2**",
+            f"- Appium **{appium_result.get('status', 'NOT TESTED')}**",
+            f"- Runtime {time.monotonic() - started:.1f} seconds",
         ]
-        if shutil.which("free"):
-            lines.extend(["", "## Resource snapshot at cleanup", "", "```", run("free", "-m"), run("df", "-h", "."), "```"])
-        report = "\n".join(lines) + "\n"
-        (EVIDENCE / "feasibility-report.md").write_text(report)
-        if os.environ.get("GITHUB_STEP_SUMMARY"):
-            with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a") as summary:
-                summary.write(report)
+        if environment:
+            lines.append(
+                f"- Runner {environment['cpu_count']} CPUs, "
+                f"{environment['memory_available_kib'] / 1048576:.1f} GiB available memory, "
+                f"{environment['disk_available_bytes'] / 1073741824:.1f} GiB free disk"
+            )
+            lines.append(
+                f"- CPU virtualization flag {environment['virtualization_flag']}, "
+                f"KVM device present {environment['kvm_character_device']}, "
+                f"KVM read/write {environment.get('kvm_read_write', False)}"
+            )
+        for name, metadata in capture_results.items():
+            lines.append(
+                f"- {name}: valid PNG ({metadata['png_bytes']} bytes), "
+                f"valid XML ({metadata['xml_bytes']} bytes, {metadata['nodes']} nodes)"
+            )
+        if 'boot_seconds' in boot:
+            lines.append(f"- ADB device online and Android boot completed in {boot['boot_seconds']} seconds")
+        else:
+            lines.append("- ADB boot-ready device unverified")
+        if appium_result:
+            lines.append(
+                f"- Appium milestones: diagnostics {appium_result.get('diagnostics', 'NOT TESTED')}, "
+                f"server ready {bool(appium_result.get('ready'))}, session created "
+                f"{bool(appium_result.get('session_created'))}, Display reached "
+                f"{bool(appium_result.get('display_navigation'))}, validated screenshot "
+                f"{bool(appium_result.get('screenshot_bytes'))}, session closed "
+                f"{bool(appium_result.get('session_closed'))}"
+            )
+        if error_type:
+            lines.append(f"- Failure type `{error_type}`" + (f" in `{failure_command}`" if failure_command else ""))
+        with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a") as summary:
+            summary.write("\n".join(lines) + "\n")
+    return 0 if status == "PASS" else 1
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

@@ -27,19 +27,3 @@ jobs:
           package-manager-cache: false
       - name: Run read-only Android smoke test
         run: python3 .github/research/android_automation_poc.py
-      - name: Check evidence size
-        id: size
-        if: ${{ !cancelled() }}
-        run: |
-          test -d android-evidence
-          size=$(du -sb android-evidence | cut -f1)
-          test "$size" -le 1048576
-          echo allowed=true >> "$GITHUB_OUTPUT"
-      - name: Upload bounded research evidence
-        if: ${{ !cancelled() && steps.size.outputs.allowed == 'true' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: android-automation-poc-${{ github.run_attempt }}
-          path: android-evidence/
-          retention-days: 1
-          if-no-files-found: error
