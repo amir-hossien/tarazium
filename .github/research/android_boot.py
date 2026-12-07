@@ -72,12 +72,15 @@ def hierarchy_metadata(path):
         root = ET.parse(path).getroot()
     except ET.ParseError as error:
         raise SetupFailure(f"UI Automator output is not parseable XML (line {error.position[0]})") from None
-    nodes = root.findall(".//node")
+    # ADB dumps use <node>; Appium uses Android class names as the XML tags.
+    nodes = [node for node in root.iter() if node is not root and "package" in node.attrib]
     settings = [node for node in nodes if node.get("package") == "com.android.settings"]
     if root.tag != "hierarchy" or not settings:
         raise SetupFailure("UI hierarchy contains no Android Settings nodes")
-    meaningful_state = frozenset(tuple(node.get(key, "") for key in ("class", "resource-id", "text", "content-desc"))
-                                 for node in settings)
+    meaningful_state = frozenset(
+        (node.get("class", node.tag), node.get("resource-id", ""), node.get("text", ""), node.get("content-desc", ""))
+        for node in settings
+    )
     return len(nodes), len(settings), meaningful_state
 
 
@@ -108,6 +111,20 @@ def capture(report, environment, adb, scratch, name, action):
     return digest, counts[2]
 
 
+def live_group_members(group):
+    """Count live processes only. A zombie can retain a group ID until its parent reaps it."""
+    count = 0
+    for status in Path("/proc").glob("[0-9]*/stat"):
+        try:
+            fields = status.read_text(encoding="utf-8", errors="replace").rsplit(")", 1)[-1].split()
+        except (FileNotFoundError, ProcessLookupError, PermissionError):
+            continue
+        if len(fields) >= 3 and fields[0] != "Z" and fields[2] == str(group):
+            count += 1
+    return count
+
+
+
 def stop_emulator(report, environment, adb, emulator):
     clean = False
     try:
@@ -129,18 +146,23 @@ def stop_emulator(report, environment, adb, emulator):
                     break
                 except subprocess.TimeoutExpired:
                     continue
-        try:
-            os.killpg(emulator.pid, 0)
-        except ProcessLookupError:
-            report.append("- Emulator process group is gone: PASS")
-        else:
+        deadline = time.monotonic() + 4
+        while live_group_members(emulator.pid) and time.monotonic() < deadline:
+            time.sleep(0.2)
+        if live_group_members(emulator.pid):
             try:
                 os.killpg(emulator.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                report.append("- Emulator process group is gone: PASS")
-            else:
                 clean = False
                 report.append("- Emulator process group required forced cleanup")
+            except ProcessLookupError:
+                pass
+            deadline = time.monotonic() + 4
+            while live_group_members(emulator.pid) and time.monotonic() < deadline:
+                time.sleep(0.2)
+        remaining = live_group_members(emulator.pid)
+        if remaining:
+            clean = False
+        report.append(f"- Emulator process-group cleanup: {remaining} live members remain")
         report.append(f"- Emulator cleanup: {'clean ADB console shutdown' if clean else 'clean shutdown not verified'}; "
                       f"launcher exited={emulator.poll() is not None}")
     return clean
