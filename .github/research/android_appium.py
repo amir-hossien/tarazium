@@ -12,7 +12,7 @@ from urllib.request import ProxyHandler, Request, build_opener
 
 from android_acceleration import main
 from android_automation_poc import SERIAL
-from android_boot import boot_settings, hierarchy_metadata, png_metadata, run
+from android_boot import boot_settings, hierarchy_metadata, png_metadata, run, wait_group_exit
 from android_runtime import SetupFailure
 
 APPIUM = "4.0.2"
@@ -100,10 +100,15 @@ def save_source(report, scratch, session_path, name, matches=lambda _state: True
             raise SetupFailure("Appium page source was not XML text")
         path = scratch / f"appium-{name}.xml"
         path.write_text(source, encoding="utf-8")
-        nodes, settings, state = hierarchy_metadata(path)
-        if matches(state):
-            report.append(f"- Appium {name} page source: PASS ({nodes} nodes, {settings} Settings nodes)")
-            return state
+        try:
+            nodes, settings, state = hierarchy_metadata(path)
+        except SetupFailure:
+            if attempt == 4:
+                raise
+        else:
+            if matches(state):
+                report.append(f"- Appium {name} page source: PASS ({nodes} nodes, {settings} Settings nodes)")
+                return state
         if attempt < 4:
             time.sleep(0.5)
     raise SetupFailure(f"Appium {name} page source did not contain the expected distinct Settings state")
@@ -134,12 +139,12 @@ def settings_flow(report, scratch, session_path):
     report.append("- Settings foreground confirmed by Appium: PASS")
     home = save_source(report, scratch, session_path, "home")
 
-    # The disposable AOSP guest uses English. Use the Android UI Automator selector
-    # instead of a view-tree position, and scroll when the preference is off-screen.
+    # The disposable session is configured for en-US. Prefer the preference title ID.
     display_selector = 'new UiSelector().text("Display")'
+    title_selector = 'new UiSelector().resourceId("android:id/title").text("Display")'
     try:
         element = webdriver("POST", session_path + "/element", "find visible Display preference",
-                            {"using": "-android uiautomator", "value": display_selector})
+                            {"using": "-android uiautomator", "value": title_selector})
     except SetupFailure:
         scroll = ('new UiScrollable(new UiSelector().scrollable(true)).setMaxSearchSwipes(8)'
                   f'.scrollIntoView({display_selector})')
@@ -149,8 +154,6 @@ def settings_flow(report, scratch, session_path):
         raise SetupFailure("UiAutomator2 did not return a W3C element for Display")
     report.append("- Appium element discovery (Display preference via Android UI Automator): PASS")
     webdriver("POST", session_path + f"/element/{element[ELEMENT]}/click", "click Display", {})
-    wait_activity(session_path, lambda activity: activity != home_activity, "Display Settings")
-
     def display_marker(state):
         return state != home and any(
             text.casefold() in {"brightness level", "adaptive brightness"}
@@ -159,22 +162,33 @@ def settings_flow(report, scratch, session_path):
         )
 
     display = save_source(report, scratch, session_path, "display", display_marker)
-    report.append("- Appium Settings → Display navigation: PASS (activity and page source verified)")
+    if mobile(session_path, "queryAppState", {"appId": SETTINGS}) != 4:
+        raise SetupFailure("Settings did not remain in the foreground on the Display screen")
+    report.append("- Appium Settings → Display navigation: PASS (foreground Settings and Display marker verified)")
 
+    display_digest = save_screenshot(report, scratch, session_path, "display")
+
+    webdriver("POST", session_path + "/back", "navigate back", {})
+    wait_activity(session_path, lambda activity: activity == home_activity, "Settings home after Back")
+    save_source(report, scratch, session_path, "returned-home", lambda state: state != display)
+    returned_digest = save_screenshot(report, scratch, session_path, "returned-home")
+    if returned_digest == display_digest:
+        raise SetupFailure("Appium screenshots were identical after navigating back")
+    report.append("- Appium Display → Settings home: PASS (activity, distinct XML and PNG verified)")
+
+
+def save_screenshot(report, scratch, session_path, name):
     screenshot = webdriver("GET", session_path + "/screenshot", "capture screenshot")
     try:
         png = base64.b64decode(screenshot, validate=True)
     except (TypeError, ValueError, binascii.Error):
         raise SetupFailure("Appium screenshot was not valid base64") from None
-    path = scratch / "appium-display.png"
+    path = scratch / f"appium-{name}.png"
     path.write_bytes(png)
     width, height, digest = png_metadata(path)
-    report.append(f"- Appium screenshot PNG: PASS ({width}×{height}, SHA-256 {digest})")
+    report.append(f"- Appium {name} screenshot PNG: PASS ({width}×{height}, SHA-256 {digest})")
 
-    webdriver("POST", session_path + "/back", "navigate back", {})
-    wait_activity(session_path, lambda activity: activity == home_activity, "Settings home after Back")
-    save_source(report, scratch, session_path, "returned-home", lambda state: state != display)
-    report.append("- Appium Display → Settings home: PASS (activity and page source verified)")
+    return digest
 
 
 def run_appium(report, environment, scratch):
@@ -217,6 +231,7 @@ def run_appium(report, environment, scratch):
                 "appium:udid": SERIAL, "appium:appPackage": SETTINGS,
                 "appium:appActivity": ".homepage.SettingsHomepageActivity",
                 "appium:noReset": True, "appium:forceAppLaunch": True,
+                "appium:language": "en", "appium:locale": "US",
                 "appium:newCommandTimeout": 60, "appium:adbExecTimeout": 30000,
                 "appium:uiautomator2ServerLaunchTimeout": 45000,
                 "appium:uiautomator2ServerInstallTimeout": 45000,
@@ -237,6 +252,7 @@ def run_appium(report, environment, scratch):
                 cleanup_failed = True
                 report.append(f"- Appium session deletion: FAIL ({error})")
             finally:
+                forced = False
                 if server.poll() is None:
                     try:
                         os.killpg(server.pid, signal.SIGTERM)
@@ -244,17 +260,24 @@ def run_appium(report, environment, scratch):
                     except ProcessLookupError:
                         server.wait(timeout=5)
                     except subprocess.TimeoutExpired:
-                        os.killpg(server.pid, signal.SIGKILL)
+                        try:
+                            os.killpg(server.pid, signal.SIGKILL)
+                            forced = True
+                        except ProcessLookupError:
+                            pass
                         server.wait(timeout=5)
-                        cleanup_failed = True
-                try:
-                    os.killpg(server.pid, 0)
-                except ProcessLookupError:
-                    report.append("- Appium server exited and process group is gone: PASS")
-                else:
-                    os.killpg(server.pid, signal.SIGKILL)
-                    cleanup_failed = True
-                    report.append("- Appium process group required forced cleanup")
+                remaining = wait_group_exit(server.pid)
+                if remaining:
+                    try:
+                        os.killpg(server.pid, signal.SIGKILL)
+                        forced = True
+                    except ProcessLookupError:
+                        pass
+                    remaining = wait_group_exit(server.pid)
+                graceful = not forced and remaining == 0 and server.poll() is not None
+                cleanup_failed |= not graceful
+                report.append(f"- Appium server cleanup: graceful={'PASS' if graceful else 'FAIL'}, "
+                              f"forced termination={forced}, live process-group members={remaining}")
                 if not complete or cleanup_failed:
                     reason = diagnostic(log.read_text(encoding="utf-8", errors="replace"))
                     if reason:

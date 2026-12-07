@@ -72,14 +72,25 @@ def hierarchy_metadata(path):
         root = ET.parse(path).getroot()
     except ET.ParseError as error:
         raise SetupFailure(f"UI Automator output is not parseable XML (line {error.position[0]})") from None
-    # ADB dumps use <node>; Appium uses Android class names as the XML tags.
-    nodes = [node for node in root.iter() if node is not root and "package" in node.attrib]
-    settings = [node for node in nodes if node.get("package") == "com.android.settings"]
-    if root.tag != "hierarchy" or not settings:
+    if root.tag != "hierarchy":
+        raise SetupFailure("UI hierarchy has an unexpected XML root")
+    # ADB uses <node class="...">; Appium uses Android class names as the XML tags.
+    nodes = []
+    for node in root.iter():
+        if node is root or not node.get("package"):
+            continue
+        if node.tag == "node":
+            class_name = node.get("class", "")
+        else:
+            class_name = node.tag
+        if re.fullmatch(r"[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+", class_name):
+            nodes.append((node, class_name))
+    settings = [(node, name) for node, name in nodes if node.get("package") == "com.android.settings"]
+    if not settings:
         raise SetupFailure("UI hierarchy contains no Android Settings nodes")
     meaningful_state = frozenset(
-        (node.get("class", node.tag), node.get("resource-id", ""), node.get("text", ""), node.get("content-desc", ""))
-        for node in settings
+        (node.get("class") or name, node.get("resource-id", ""), node.get("text", ""), node.get("content-desc", ""))
+        for node, name in settings
     )
     return len(nodes), len(settings), meaningful_state
 
@@ -125,8 +136,19 @@ def live_group_members(group):
 
 
 
+def wait_group_exit(group, seconds=4):
+    deadline = time.monotonic() + seconds
+    remaining = live_group_members(group)
+    while remaining and time.monotonic() < deadline:
+        time.sleep(0.2)
+        remaining = live_group_members(group)
+    return remaining
+
+
+
 def stop_emulator(report, environment, adb, emulator):
     clean = False
+    forced = False
     try:
         if emulator.poll() is None:
             stop = run(environment, *adb, "emu", "kill", seconds=10)
@@ -139,6 +161,7 @@ def stop_emulator(report, environment, adb, emulator):
             for sig, timeout in ((signal.SIGTERM, 10), (signal.SIGKILL, 5)):
                 try:
                     os.killpg(emulator.pid, sig)
+                    forced = True
                 except ProcessLookupError:
                     pass
                 try:
@@ -146,25 +169,18 @@ def stop_emulator(report, environment, adb, emulator):
                     break
                 except subprocess.TimeoutExpired:
                     continue
-        deadline = time.monotonic() + 4
-        while live_group_members(emulator.pid) and time.monotonic() < deadline:
-            time.sleep(0.2)
-        if live_group_members(emulator.pid):
+        remaining = wait_group_exit(emulator.pid)
+        if remaining:
             try:
                 os.killpg(emulator.pid, signal.SIGKILL)
-                clean = False
-                report.append("- Emulator process group required forced cleanup")
+                forced = True
             except ProcessLookupError:
                 pass
-            deadline = time.monotonic() + 4
-            while live_group_members(emulator.pid) and time.monotonic() < deadline:
-                time.sleep(0.2)
-        remaining = live_group_members(emulator.pid)
-        if remaining:
-            clean = False
-        report.append(f"- Emulator process-group cleanup: {remaining} live members remain")
-        report.append(f"- Emulator cleanup: {'clean ADB console shutdown' if clean else 'clean shutdown not verified'}; "
-                      f"launcher exited={emulator.poll() is not None}")
+            remaining = wait_group_exit(emulator.pid)
+        clean = clean and not forced and remaining == 0 and emulator.poll() is not None
+        report.append(f"- Emulator cleanup: graceful={'PASS' if clean else 'FAIL'}, "
+                      f"forced termination={forced}, launcher exited={emulator.poll() is not None}, "
+                      f"live process-group members={remaining}")
     return clean
 
 

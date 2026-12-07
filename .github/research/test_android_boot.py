@@ -26,6 +26,20 @@ class HierarchyTests(unittest.TestCase):
         with self.assertRaises(SetupFailure):
             self.metadata('<hierarchy><android.widget.TextView package="com.android.launcher3"/></hierarchy>')
 
+    def test_rejects_malformed_xml(self):
+        with self.assertRaisesRegex(SetupFailure, "not parseable XML"):
+            self.metadata("<hierarchy><node></hierarchy>")
+
+    def test_rejects_empty_hierarchy(self):
+        with self.assertRaisesRegex(SetupFailure, "no Android Settings nodes"):
+            self.metadata("<hierarchy/>")
+
+    def test_rejects_arbitrary_xml_even_with_settings_package(self):
+        with self.assertRaises(SetupFailure):
+            self.metadata('<hierarchy><arbitrary package="com.android.settings"/></hierarchy>')
+        with self.assertRaisesRegex(SetupFailure, "unexpected XML root"):
+            self.metadata('<document><android.widget.TextView package="com.android.settings"/></document>')
+
 
 class ProcessGroupTests(unittest.TestCase):
     def test_counts_only_live_members_of_target_group(self):
