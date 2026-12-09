@@ -1,13 +1,12 @@
 # Navigation map
 
-**BLOCKED** — The pilot reached no application screens, so no navigation edges are verified. The diagram records the research dependencies rather than an app flow.
+**OBSERVED** — Android resolved and launched `.navigation.presentation.AppActivity`. A real Appium session verified the foreground package and captured the first-launch surface. No Skip control could be safely identified, so the pilot did not trigger a further transition. [Pilot evidence](https://github.com/amir-hossien/tarazium/actions/runs/48349990284)
 
 ```mermaid
 flowchart TD
-    A["OBSERVED · Drive metadata matched"] --> B["BLOCKED · Runner received an empty download secret"]
-    B --> C["NOT VERIFIED · Install and launch"]
-    C --> D["NOT VERIFIED · Foreground package and Appium session"]
-    D --> E["NOT VERIFIED · Accessible screens and transitions"]
+    A["OBSERVED · Android resolved Ragham launcher"] --> B["OBSERVED · Ragham first-launch surface"]
+    B --> C["OBSERVED · 17 nodes, 1 clickable, 0 editable"]
+    C --> D["NOT VERIFIED · Control action and further navigation"]
 ```
 
-**NOT VERIFIED** — Launcher destination, menu hierarchy, modal entry and exit, and Android Back behavior remain unknown.
+**NOT VERIFIED** — Menu hierarchy, onboarding transitions, modal behavior and Android Back behavior.

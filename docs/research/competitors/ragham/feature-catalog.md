@@ -1,6 +1,6 @@
 # Feature catalog
 
-The rows are research questions from the brief.
+**OBSERVED** — The first-launch hierarchy included one clickable node and zero editable nodes. Its control and screen purpose were not identified. The remaining rows are research questions from the brief. [Pilot evidence](https://github.com/amir-hossien/tarazium/actions/runs/48349990284)
 
 | Area | Classification | Evidence to collect |
 | --- | --- | --- |

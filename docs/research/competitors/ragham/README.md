@@ -1,8 +1,8 @@
 # Ragham research pilot
 
-**BLOCKED** — The Product Owner approved testing, private download, and one runner transfer. The single authorized GitHub Actions run received an empty download secret and stopped before retrieving the APK. [Pilot run](https://github.com/amir-hossien/tarazium/actions/runs/48346478962)
+**OBSERVED** — The authorized follow-up downloaded and verified Ragham 4.29.1, installed and launched it on Android 14 with KVM, and captured its first screen with Appium. [Successful pilot run](https://github.com/amir-hossien/tarazium/actions/runs/48349990284)
 
-**OBSERVED** — The research branch starts from Tarazium's validated Android foundation at `6d366f0664d309ca41cdff52cc5a7dc4d3686ae2`. The pilot has no installation, Appium session, or screen evidence.
+**OBSERVED** — The research branch starts from Tarazium's validated Android foundation at `6d366f0664d309ca41cdff52cc5a7dc4d3686ae2`. The pilot reached one first-launch surface. No safe next action was identified, so the pilot ended without changing app state.
 
 | Classification | Meaning |
 | --- | --- |
