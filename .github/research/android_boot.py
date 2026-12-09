@@ -92,7 +92,7 @@ def png_metadata(path):
     return width, height, hashlib.sha256(data).hexdigest()
 
 
-def hierarchy_metadata(path):
+def hierarchy_metadata(path, package="com.android.settings"):
     try:
         root = ET.parse(path).getroot()
     except ET.ParseError as error:
@@ -110,14 +110,16 @@ def hierarchy_metadata(path):
             class_name = node.tag
         if re.fullmatch(r"[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+", class_name):
             nodes.append((node, class_name))
-    settings = [(node, name) for node, name in nodes if node.get("package") == "com.android.settings"]
-    if not settings:
-        raise SetupFailure("UI hierarchy contains no Android Settings nodes")
+    target_nodes = [(node, name) for node, name in nodes if node.get("package") == package]
+    if not target_nodes:
+        raise SetupFailure("UI hierarchy contains no Android Settings nodes"
+                           if package == "com.android.settings"
+                           else "UI hierarchy contains no nodes for the target package")
     meaningful_state = frozenset(
         (node.get("class") or name, node.get("resource-id", ""), node.get("text", ""), node.get("content-desc", ""))
-        for node, name in settings
+        for node, name in target_nodes
     )
-    return len(nodes), len(settings), meaningful_state
+    return len(nodes), len(target_nodes), meaningful_state
 
 
 def capture(report, environment, adb, scratch, name, action):

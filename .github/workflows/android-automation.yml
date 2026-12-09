@@ -1,12 +1,7 @@
-name: Android automation research
+name: Ragham authorized Android pilot
 
 on:
   workflow_dispatch:
-  pull_request:
-    branches: [main]
-    paths:
-      - '.github/research/**'
-      - '.github/workflows/android-automation.yml'
 
 permissions: {}
 concurrency:
@@ -14,7 +9,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  appium-settings:
+  ragham-pilot:
+    if: github.ref == 'refs/heads/research/ragham-pilot-run' && github.run_attempt == 1
     permissions:
       contents: read
     runs-on: ubuntu-24.04
@@ -37,5 +33,7 @@ jobs:
         with:
           node-version: "24.22.3"
           package-manager-cache: false
-      - name: Boot Android 14 and run one Appium Settings session
-        run: python3 .github/research/android_appium.py
+      - name: Verify APK and run the bounded Android pilot
+        env:
+          RAGHAM_APK_URL: ${{ secrets.RAGHAM_APK_URL }}
+        run: python3 -B .github/research/ragham_pilot.py

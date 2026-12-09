@@ -190,7 +190,8 @@ def save_screenshot(report, scratch, session_path, name):
     return digest
 
 
-def run_appium(report, environment, scratch):
+def run_appium(report, environment, scratch, *, package=SETTINGS,
+               activity=".homepage.SettingsHomepageActivity", flow=settings_flow):
     environment = environment | {"APPIUM_HOME": str(scratch / "appium-home"),
                                  "npm_config_cache": str(scratch / "npm-cache"),
                                  "XDG_CACHE_HOME": str(scratch / "cache")}
@@ -227,8 +228,8 @@ def run_appium(report, environment, scratch):
             report.append("- Appium Server loopback /status readiness: PASS")
             value = webdriver("POST", "/session", "create W3C session", {"capabilities": {"alwaysMatch": {
                 "platformName": "Android", "appium:automationName": "UiAutomator2",
-                "appium:udid": SERIAL, "appium:appPackage": SETTINGS,
-                "appium:appActivity": ".homepage.SettingsHomepageActivity",
+                "appium:udid": SERIAL, "appium:appPackage": package,
+                "appium:appActivity": activity,
                 "appium:noReset": True, "appium:forceAppLaunch": True,
                 "appium:language": "en", "appium:locale": "US",
                 "appium:newCommandTimeout": 60, "appium:adbExecTimeout": 30000,
@@ -240,7 +241,7 @@ def run_appium(report, environment, scratch):
                 raise SetupFailure("Appium did not return a valid W3C session ID")
             session_path = f"/session/{session}"
             report.append("- W3C UiAutomator2 session creation: PASS (session ID present)")
-            settings_flow(report, scratch, session_path)
+            flow(report, scratch, session_path)
             complete = True
         finally:
             try:

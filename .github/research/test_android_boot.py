@@ -41,11 +41,11 @@ class ScreenshotTests(unittest.TestCase):
 
 
 class HierarchyTests(unittest.TestCase):
-    def metadata(self, xml):
+    def metadata(self, xml, **options):
         with tempfile.TemporaryDirectory() as work:
             source = Path(work) / "settings.xml"
             source.write_text(xml, encoding="utf-8")
-            return hierarchy_metadata(source)
+            return hierarchy_metadata(source, **options)
 
     def test_native_and_appium_class_tags_identify_same_settings_state(self):
         node = 'package="com.android.settings" resource-id="android:id/title" text="Display"'
@@ -57,6 +57,13 @@ class HierarchyTests(unittest.TestCase):
     def test_appium_hierarchy_requires_settings_nodes(self):
         with self.assertRaises(SetupFailure):
             self.metadata('<hierarchy><android.widget.TextView package="com.android.launcher3"/></hierarchy>')
+
+    def test_custom_package_requires_and_counts_only_target_nodes(self):
+        xml = ('<hierarchy><android.widget.TextView package="com.android.settings"/>'
+               '<android.widget.EditText package="net.example.app"/></hierarchy>')
+        self.assertEqual(self.metadata(xml, package="net.example.app")[:2], (2, 1))
+        with self.assertRaisesRegex(SetupFailure, "no nodes for the target package"):
+            self.metadata(xml, package="net.example.other")
 
     def test_rejects_malformed_xml(self):
         with self.assertRaisesRegex(SetupFailure, "not parseable XML"):
