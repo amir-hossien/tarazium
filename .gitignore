@@ -29,3 +29,11 @@ target/
 # Local environment and credentials
 .env
 .env.*
+
+# Local Android research inputs and captures
+*.apk
+*.apks
+*.aab
+*.xapk
+/.github/research/local/
+/.github/research/__pycache__/
