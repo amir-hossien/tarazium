@@ -1,7 +1,7 @@
 # UX analysis
 
-**OBSERVED** — The first-launch hierarchy was available to UiAutomator2 and contained 17 app-owned nodes, one clickable node and zero editable nodes. No visible label matched the pilot vocabulary. [Pilot evidence](https://github.com/amir-hossien/tarazium/actions/runs/48349990284)
+**OBSERVED** — The only actionable node surfaced to UiAutomator2 was an enabled `android.view.View` with empty text and content description. Its bounds cover the full width and about 81% of the viewport height. Four nearest parent nodes exposed no labels. The hierarchy gave the pilot no accessible name for the action. [Navigation run](https://github.com/amir-hossien/tarazium/actions/runs/48352130885)
 
-**NOT VERIFIED** — The limited sanitized evidence cannot establish the screen purpose, accessibility quality, or visual strengths and weaknesses.
+**INFERRED** — The node could represent a large tap-enabled region. Its bounds and accessibility properties alone cannot establish its visible appearance or intended interaction.
 
-**NOT VERIFIED** — Assess readability, field feedback, navigation clarity, accessibility labels, and entry into or exit from onboarding during the first permitted session. Attribute any observed behavior to the tested emulator configuration and app version.
+**NOT VERIFIED** — Visual labeling, screen-reader behavior, affordance, tap outcome, and overall accessibility. A short description of the region’s visible text or icon on an authorized test device would help identify the action.
