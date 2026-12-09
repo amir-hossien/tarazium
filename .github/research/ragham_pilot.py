@@ -1,10 +1,12 @@
 """One authorized first-launch observation. Raw app output stays in runner scratch."""
 import hashlib
+import json
 from html.parser import HTMLParser
 from http.cookiejar import CookieJar
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 from urllib.error import HTTPError
@@ -30,6 +32,13 @@ LABELS = {
     "رد شدن", "شروع", "حساب کاربری", "سبد خرید", "تنظیمات",
     "مشتریان", "محصولات", "گزارش‌ها", "فاکتورها", "اشتراک",
     "sign up", "welcome", "settings", "customers", "products", "reports", "subscription",
+    "update", "update required", "try again", "retry", "loading", "no internet connection",
+    "ok", "cancel", "close", "later", "onboarding", "privacy policy", "terms of use",
+    "به‌روزرسانی", "بروزرسانی", "به روز رسانی", "بروز رسانی", "نسخه جدید",
+    "تلاش مجدد", "دوباره تلاش کنید", "در حال بارگذاری", "در حال بررسی",
+    "اتصال به اینترنت", "عدم اتصال به اینترنت", "خطا", "خروج", "انصراف",
+    "باشه", "بستن", "بعدا", "رد کردن آموزش", "ورود یا ثبت نام", "خوش آمدید به رقم",
+    "قوانین و مقررات", "حریم خصوصی", "فعال‌سازی", "خرید اشتراک", "پرداخت",
 }
 
 
@@ -163,6 +172,76 @@ def inspect_apk(report, sdk, apk):
     report.append("- APK badging showed no split declaration or uses-split dependency")
 
 
+def safe_label(value):
+    label = (value or "").strip().casefold()
+    if not label:
+        return "empty"
+    return label if label in LABELS else "present (redacted)"
+
+
+def node_metadata(node):
+    class_name = node.get("class") or node.tag
+    resource = node.get("resource-id") or ""
+    bounds = node.get("bounds") or ""
+    return {
+        "class": class_name if re.fullmatch(
+            r"(?:android\.|androidx\.|net\.ragham\.booking\.)[A-Za-z][A-Za-z0-9_.$]{0,110}", class_name
+        ) else "redacted",
+        "resource_id": resource if re.fullmatch(
+            r"(?:android|net\.ragham\.booking):id/[a-zA-Z_][a-zA-Z0-9_]{0,75}", resource
+        ) else ("present (redacted)" if resource else "empty"),
+        "text": safe_label(node.get("text")),
+        "content_description": safe_label(node.get("content-desc")),
+        "bounds": bounds if re.fullmatch(r"(?:\[-?\d{1,5},-?\d{1,5}\]){2}", bounds) else "unavailable",
+        "enabled": node.get("enabled") == "true",
+        "clickable": node.get("clickable") == "true",
+    }
+
+
+def report_clickable(report, root, controls):
+    if len(controls) != 1:
+        report.append("- Clickable metadata withheld because the app does not have exactly one clickable node")
+        return
+    parents = {child: parent for parent in root.iter() for child in parent}
+    control = controls[0]
+    chain = []
+    parent = parents.get(control)
+    while parent is not None and parent is not root and len(chain) < 4:
+        chain.append(node_metadata(parent))
+        parent = parents.get(parent)
+    report.append("- Clickable metadata: " + json.dumps(node_metadata(control), ensure_ascii=False))
+    report.append("- Clickable parents (nearest first): " + json.dumps(chain, ensure_ascii=False))
+    surrounding = sorted({node_metadata(node)["resource_id"] for node in root.iter()
+                          if node.get("package") == PACKAGE and node.get("resource-id")})
+    report.append("- Surrounding resource IDs: " + json.dumps(surrounding, ensure_ascii=False))
+
+
+def inspect_image(report, path):
+    tesseract = shutil.which("tesseract")
+    if not tesseract:
+        report.append("- Private image OCR unavailable on this runner")
+        return
+    try:
+        available = subprocess.run([tesseract, "--list-langs"], capture_output=True,
+                                   check=False, timeout=5).stdout.decode(errors="replace").splitlines()
+        languages = "+".join(code for code in ("eng", "fas") if code in available)
+        if not languages:
+            report.append("- Private image OCR has no English or Persian language data")
+            return
+        result = subprocess.run([tesseract, str(path), "stdout", "-l", languages],
+                                capture_output=True, check=False, timeout=15)
+    except (OSError, subprocess.TimeoutExpired):
+        report.append("- Private image OCR could not complete")
+        return
+    if result.returncode:
+        report.append("- Private image OCR returned no usable result")
+        return
+    words = " ".join(result.stdout.decode(errors="replace").casefold().split())
+    labels = sorted(label for label in LABELS if re.search(rf"(?<!\w){re.escape(label)}(?!\w)", words))
+    report.append(f"- Private image OCR ({languages}), fixed vocabulary only: "
+                  + (", ".join(labels) if labels else "no match"))
+
+
 def capture_screen(report, scratch, session, name):
     package = webdriver("GET", session + "/appium/device/current_package", "foreground package")
     if package != PACKAGE:
@@ -179,35 +258,42 @@ def capture_screen(report, scratch, session, name):
     labels = sorted({label for node in nodes for key in ("text", "content-desc")
                      if (label := node.get(key, "").strip().casefold()) in LABELS})
     edits = sum((node.get("class") or node.tag).endswith("EditText") for node in nodes)
-    clickable = sum(node.get("clickable") == "true" for node in nodes)
+    controls = [node for node in nodes if node.get("clickable") == "true"]
     report.append(f"- {name} page source: PASS ({total} total nodes, {target} Ragham nodes)")
-    report.append(f"- {name} UI: {edits} editable node(s), {clickable} clickable node(s); recognized labels: "
+    report.append(f"- {name} UI: {edits} editable node(s), {len(controls)} clickable node(s); recognized labels: "
                   + (", ".join(labels) if labels else "none in the fixed research vocabulary"))
+    report_clickable(report, root, controls)
     save_screenshot(report, scratch, session, name)
-    return labels, edits
+    inspect_image(report, scratch / f"appium-{name}.png")
+    return labels, edits, controls
 
 
 def observe(report, scratch, session):
-    labels, edits = capture_screen(report, scratch, session, "ragham-first-launch")
-    safe_skip = {"skip", "رد کردن", "رد شدن"}
+    labels, edits, controls = capture_screen(report, scratch, session, "ragham-first-launch")
+    safe_skip = {"skip", "رد کردن", "رد شدن", "رد کردن آموزش"}
     auth = {"sign in", "log in", "sign up", "verify", "phone number", "ورود",
             "ورود به رقم", "ثبت نام", "ثبت‌نام", "تایید", "تأیید", "شماره همراه",
             "شماره موبایل", "شماره تلفن همراه", "شماره تلفن", "کد تایید", "کد تأیید"}
     candidates = safe_skip.intersection(labels)
-    if edits or auth.intersection(labels) or len(candidates) != 1:
-        report.append("- Navigation stopped at first launch; no unambiguous non-authentication Skip control")
+    if (edits or auth.intersection(labels) or len(candidates) != 1 or len(controls) != 1
+            or controls[0].get("enabled") != "true"):
+        report.append("- Control classification: uncertain; no unambiguous enabled optional Skip control")
+        return
+    if not any(safe_label(controls[0].get(field)) in candidates for field in ("text", "content-desc")):
+        report.append("- Control classification: uncertain; the only clickable node is not labeled Skip")
         return
     label, = candidates
-    query = (f"//*[@package='{PACKAGE}' and @clickable='true' and "
+    query = (f"//*[@package='{PACKAGE}' and @clickable='true' and @enabled='true' and "
              f"(@text='{label}' or @content-desc='{label}')]")
     elements = webdriver("POST", session + "/elements", "find optional skip",
                          {"using": "xpath", "value": query})
     if not isinstance(elements, list) or len(elements) != 1:
-        report.append("- Navigation stopped; optional Skip could not be uniquely resolved")
+        report.append("- Control classification: uncertain; optional Skip could not be uniquely resolved")
         return
     element = elements[0].get(ELEMENT) if isinstance(elements[0], dict) else None
     if not isinstance(element, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", element):
         raise SetupFailure("Optional Skip element identifier was invalid")
+    report.append("- Control classification: safe; uniquely resolved enabled optional Skip")
     webdriver("POST", f"{session}/element/{element}/click", "skip optional onboarding", {})
     report.append("- Clicked one unambiguous optional onboarding Skip control")
     capture_screen(report, scratch, session, "ragham-after-skip")

@@ -33,3 +33,20 @@ class DriveTests(unittest.TestCase):
         self.assertEqual(parse_qs(url.query), {"id": [DRIVE_ID], "confirm": ["t"], "uuid": ["example"]})
         with self.assertRaises(SetupFailure):
             confirmation_url(Response(page.replace('"/download"', '"https://example.org/download"').encode()), DRIVE_ID)
+
+
+class EvidenceTests(unittest.TestCase):
+    def test_control_metadata_keeps_only_structural_fields_and_fixed_labels(self):
+        import xml.etree.ElementTree as ET
+        from ragham_pilot import node_metadata
+
+        node = ET.Element("node", {
+            "class": "android.widget.Button", "resource-id": "net.ragham.booking:id/skip",
+            "text": "Skip", "content-desc": "example@example.invalid", "bounds": "[0,1][100,200]",
+            "clickable": "true", "enabled": "true",
+        })
+        self.assertEqual(node_metadata(node), {
+            "class": "android.widget.Button", "resource_id": "net.ragham.booking:id/skip",
+            "text": "skip", "content_description": "present (redacted)", "bounds": "[0,1][100,200]",
+            "clickable": True, "enabled": True,
+        })
