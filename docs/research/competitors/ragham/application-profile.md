@@ -2,10 +2,15 @@
 
 | Item | Classification | Evidence |
 | --- | --- | --- |
-| Product and expected manifest identity | DOCUMENTED | Research brief specifies Ragham, `net.ragham.booking`, version `4.29.1`. |
-| Stored file type and size | OBSERVED | Authenticated Drive metadata returned `application/vnd.android.package-archive` and `35310291` bytes, matching the brief. |
-| Stored file checksum | OBSERVED | Authenticated Drive metadata returned SHA-256 `cdfb41e67939f7bb1a00a434c544ab191d74d29a6d4aa049f726d2e3f08c656e`, matching the brief. |
-| Independent checksum and byte count | BLOCKED | APK bytes were unavailable to the execution environment. |
-| Manifest, signature and signer provenance | NOT VERIFIED | Inspect the package, version, launcher, SDK levels, and API 34 signature after private acquisition. Comparing the signer to an approved source is a separate provenance check. |
-| ABI and split requirements | NOT VERIFIED | Inspect native libraries and manifest split metadata before deciding whether the APK can run on the AOSP x86_64 image. |
-| Android 14 compatibility | NOT VERIFIED | Requires static checks and installation on the target image. |
+| Product and package identity | OBSERVED | Original user-supplied APK analyzed in a separate isolated ChatGPT runtime. Binary AndroidManifest.xml contains `net.ragham.booking`. This does not establish official publisher provenance. |
+| Application version | OBSERVED | Binary manifest: `versionName=4.29.1`, `versionCode=211`. |
+| APK size and independent SHA-256 | OBSERVED | Original APK is exactly `35310291` bytes; locally computed SHA-256: `cdfb41e67939f7bb1a00a434c544ab191d74d29a6d4aa049f726d2e3f08c656e`. Matches authenticated Google Drive metadata. ZIP integrity check passed. |
+| Android API declarations | OBSERVED | Binary manifest: `minSdkVersion=26`, `targetSdkVersion=36`; installation on Android 14/API 34 is **not yet verified**. |
+| Exported activity | OBSERVED | Manifest declares `net.ragham.booking.navigation.presentation.AppActivity` with `exported=true`; launcher resolution remains to be tested. |
+| Native ABIs | OBSERVED | APK contains `lib/arm64-v8a/`, `lib/armeabi-v7a/`, `lib/x86/`, and `lib/x86_64/` native libraries (29 entries total). Presence alone does not prove emulator runtime compatibility. |
+| Android permissions | OBSERVED | Manifest declares `INTERNET`, `READ_SMS`, `RECEIVE_SMS`, `POST_NOTIFICATIONS`, and `com.farsitel.bazaar.permission.PAY_THROUGH_BAZAAR` among others. These do **not** establish user-facing feature availability. |
+| APK signature verification and signer provenance | NOT VERIFIED | APK signing block magic was observed but **no cryptographic APK signature check** or signer-source comparison was performed. |
+| Source delivery to Cloud / GitHub runner | BLOCKED | ChatGPT runtime can read original attachment; published Codex Cloud and GitHub runner still lack a validated private transfer route. |
+| Installation, launch, Appium and UI capture | BLOCKED | No target app installation or runtime exploration has occurred. |
+
+The separate ChatGPT byte-level findings were reported on [PR #14](https://github.com/amir-hossien/tarazium/pull/14#issuecomment-7557421119). Do not conflate local static checks with runtime or Cloud-side verification.
