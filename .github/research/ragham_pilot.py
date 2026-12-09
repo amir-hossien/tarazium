@@ -1,27 +1,35 @@
 """One authorized first-launch observation. Raw app output stays in runner scratch."""
 import hashlib
+from html.parser import HTMLParser
+from http.cookiejar import CookieJar
 import os
 from pathlib import Path
 import re
 import subprocess
 import tempfile
-from urllib.parse import urlsplit
-from urllib.request import HTTPRedirectHandler, build_opener
+from urllib.error import HTTPError
+from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
+from urllib.request import HTTPCookieProcessor, HTTPRedirectHandler, build_opener
 import xml.etree.ElementTree as ET
 
 from android_acceleration import main
-from android_appium import run_appium, save_screenshot, webdriver
+from android_appium import ELEMENT, run_appium, save_screenshot, webdriver
 from android_boot import SERIAL, boot_settings, hierarchy_metadata
 from android_runtime import SetupFailure
 
 PACKAGE = "net.ragham.booking"
 VERSION = "4.29.1"
+DRIVE_HOSTS = {"drive.google.com", "drive.usercontent.google.com"}
 SIZE = 35310291
 DIGEST = "cdfb41e67939f7bb1a00a434c544ab191d74d29a6d4aa049f726d2e3f08c656e"
 LABELS = {
     "sign in", "log in", "verify", "phone number", "continue", "next", "skip",
     "ثبت نام", "ثبت‌نام", "ورود", "تأیید", "تایید", "شماره موبایل",
     "شماره تلفن", "ادامه", "بعدی", "رد کردن", "خوش آمدید",
+    "کد تایید", "کد تأیید", "شماره همراه", "شماره تلفن همراه", "ورود به رقم",
+    "رد شدن", "شروع", "حساب کاربری", "سبد خرید", "تنظیمات",
+    "مشتریان", "محصولات", "گزارش‌ها", "فاکتورها", "اشتراک",
+    "sign up", "welcome", "settings", "customers", "products", "reports", "subscription",
 }
 
 
@@ -32,13 +40,80 @@ class HTTPSRedirectHandler(HTTPRedirectHandler):
         return super().redirect_request(request, response, code, message, headers, new_url)
 
 
+class ConfirmationForm(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.action = None
+        self.fields = {}
+        self.in_form = False
+
+    def handle_starttag(self, tag, attributes):
+        attrs = dict(attributes)
+        if tag == "form" and attrs.get("id") == "download-form":
+            self.action = attrs.get("action")
+            self.in_form = attrs.get("method", "get").lower() == "get"
+        elif tag == "input" and self.in_form and attrs.get("type") == "hidden":
+            if attrs.get("name") in {"id", "export", "confirm", "uuid", "resourcekey"}:
+                self.fields[attrs["name"]] = attrs.get("value", "")
+
+    def handle_endtag(self, tag):
+        if tag == "form":
+            self.in_form = False
+
+
+def drive_download_url(url):
+    parts = urlsplit(url)
+    if parts.hostname not in DRIVE_HOSTS:
+        return url, None
+    file_id = parse_qs(parts.query).get("id", [None])[0]
+    if match := re.fullmatch(r"/file/d/([^/]+)/(?:view|preview)/?", parts.path):
+        file_id = match[1]
+    if not file_id or not re.fullmatch(r"[A-Za-z0-9_-]+", file_id):
+        raise SetupFailure("Google Drive link does not contain a valid file identifier")
+    if parts.path in {"/uc", "/download"}:
+        return url, file_id
+    params = {"id": file_id, "export": "download"}
+    if key := parse_qs(parts.query).get("resourcekey"):
+        params["resourcekey"] = key[0]
+    return "https://drive.google.com/uc?" + urlencode(params), file_id
+
+
+def confirmation_url(response, file_id):
+    if not file_id or urlsplit(response.url).hostname not in DRIVE_HOSTS:
+        raise SetupFailure("The download returned HTML instead of an APK")
+    form = ConfirmationForm()
+    form.feed(response.read(256 * 1024).decode("utf-8", errors="replace"))
+    action = urlsplit(urljoin(response.url, form.action or ""))
+    if (action.scheme != "https" or action.netloc not in DRIVE_HOSTS
+            or action.path not in {"/uc", "/download"}
+            or form.fields.get("id") != file_id or not form.fields.get("confirm")):
+        raise SetupFailure("Google Drive did not return a recognized confirmation for the approved file")
+    return action._replace(query=urlencode(form.fields), fragment="").geturl()
+
+
 def download_apk(url, path):
     if urlsplit(url).scheme != "https":
         raise SetupFailure("An approved HTTPS download secret is required")
     digest = hashlib.sha256()
-    opener = build_opener(HTTPSRedirectHandler())
-    with opener.open(url, timeout=45) as response, path.open("wb") as output:
-        count = 0
+    opener = build_opener(HTTPSRedirectHandler(), HTTPCookieProcessor(CookieJar()))
+    url, file_id = drive_download_url(url)
+    with opener.open(url, timeout=45) as response:
+        if response.headers.get_content_type() == "text/html":
+            url = confirmation_url(response, file_id)
+            print("Google Drive download confirmation recognized.", flush=True)
+        else:
+            url = None
+            write_apk(response, path, digest)
+    if url is not None:
+        with opener.open(url, timeout=45) as response:
+            if response.headers.get_content_type() == "text/html":
+                raise SetupFailure("Google Drive confirmation returned HTML instead of an APK")
+            write_apk(response, path, digest)
+
+
+def write_apk(response, path, digest):
+    count = 0
+    with path.open("wb") as output:
         while chunk := response.read(256 * 1024):
             count += len(chunk)
             if count > SIZE:
@@ -81,18 +156,22 @@ def inspect_apk(report, sdk, apk):
     abi = re.search(r"(?m)^native-code:(.*)$", badging)
     if not minimum or int(minimum[1]) > 34 or not abi or "'x86_64'" not in abi[1]:
         raise SetupFailure("APK did not declare an API-34-compatible minimum and x86_64 native code")
-    report.append(f"- Signed APK metadata: {PACKAGE} {VERSION}, minSdk {minimum[1]}, x86_64 present")
+    native = sorted(set(re.findall(r"'(arm64-v8a|armeabi-v7a|x86|x86_64|riscv64)'", abi[1])))
+    if re.search(r"(?m)^(uses-split:|package:.*\bsplit=)", badging):
+        raise SetupFailure("APK metadata declares a split or split dependency")
+    report.append(f"- Signed APK metadata: {PACKAGE} {VERSION}, minSdk {minimum[1]}, ABIs {', '.join(native)}")
+    report.append("- APK badging showed no split declaration or uses-split dependency")
 
 
-def observe(report, scratch, session):
+def capture_screen(report, scratch, session, name):
     package = webdriver("GET", session + "/appium/device/current_package", "foreground package")
     if package != PACKAGE:
         raise SetupFailure("Appium did not confirm Ragham as the foreground package")
     report.append("- Appium foreground package: PASS")
-    source = webdriver("GET", session + "/source", "get first-launch page source")
+    source = webdriver("GET", session + "/source", "get page source")
     if not isinstance(source, str):
         raise SetupFailure("Appium page source was not XML text")
-    xml = scratch / "ragham-first-launch.xml"
+    xml = scratch / f"{name}.xml"
     xml.write_text(source, encoding="utf-8")
     total, target, _ = hierarchy_metadata(xml, PACKAGE)
     root = ET.parse(xml).getroot()
@@ -100,10 +179,38 @@ def observe(report, scratch, session):
     labels = sorted({label for node in nodes for key in ("text", "content-desc")
                      if (label := node.get(key, "").strip().casefold()) in LABELS})
     edits = sum((node.get("class") or node.tag).endswith("EditText") for node in nodes)
-    report.append(f"- First-launch page source: PASS ({total} total nodes, {target} Ragham nodes)")
-    report.append(f"- First-launch UI: {edits} editable node(s); recognized labels: "
+    clickable = sum(node.get("clickable") == "true" for node in nodes)
+    report.append(f"- {name} page source: PASS ({total} total nodes, {target} Ragham nodes)")
+    report.append(f"- {name} UI: {edits} editable node(s), {clickable} clickable node(s); recognized labels: "
                   + (", ".join(labels) if labels else "none in the fixed research vocabulary"))
-    save_screenshot(report, scratch, session, "ragham-first-launch")
+    save_screenshot(report, scratch, session, name)
+    return labels, edits
+
+
+def observe(report, scratch, session):
+    labels, edits = capture_screen(report, scratch, session, "ragham-first-launch")
+    safe_skip = {"skip", "رد کردن", "رد شدن"}
+    auth = {"sign in", "log in", "sign up", "verify", "phone number", "ورود",
+            "ورود به رقم", "ثبت نام", "ثبت‌نام", "تایید", "تأیید", "شماره همراه",
+            "شماره موبایل", "شماره تلفن همراه", "شماره تلفن", "کد تایید", "کد تأیید"}
+    candidates = safe_skip.intersection(labels)
+    if edits or auth.intersection(labels) or len(candidates) != 1:
+        report.append("- Navigation stopped at first launch; no unambiguous non-authentication Skip control")
+        return
+    label, = candidates
+    query = (f"//*[@package='{PACKAGE}' and @clickable='true' and "
+             f"(@text='{label}' or @content-desc='{label}')]")
+    elements = webdriver("POST", session + "/elements", "find optional skip",
+                         {"using": "xpath", "value": query})
+    if not isinstance(elements, list) or len(elements) != 1:
+        report.append("- Navigation stopped; optional Skip could not be uniquely resolved")
+        return
+    element = elements[0].get(ELEMENT) if isinstance(elements[0], dict) else None
+    if not isinstance(element, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", element):
+        raise SetupFailure("Optional Skip element identifier was invalid")
+    webdriver("POST", f"{session}/element/{element}/click", "skip optional onboarding", {})
+    report.append("- Clicked one unambiguous optional onboarding Skip control")
+    capture_screen(report, scratch, session, "ragham-after-skip")
 
 
 def pilot(report, sdk, sdkmanager, emulator, library_path, apk):
@@ -140,9 +247,14 @@ def run_pilot():
     with tempfile.TemporaryDirectory(prefix="ragham-pilot-") as directory:
         apk = Path(directory) / "ragham.apk"
         try:
+            if url:
+                print("Runner download secret is present.", flush=True)
             download_apk(url, apk)
         except SetupFailure as error:
             print(f"Private APK acquisition failed: {error}", flush=True)
+            result = 1
+        except HTTPError as error:
+            print(f"Private APK acquisition failed (HTTP {error.code})", flush=True)
             result = 1
         except Exception as error:
             print(f"Private APK acquisition failed ({type(error).__name__})", flush=True)
