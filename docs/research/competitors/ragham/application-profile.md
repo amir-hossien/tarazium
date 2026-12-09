@@ -10,7 +10,7 @@
 | Native ABIs | OBSERVED | APK contains `lib/arm64-v8a/`, `lib/armeabi-v7a/`, `lib/x86/`, and `lib/x86_64/` native libraries (29 entries total). Presence alone does not prove emulator runtime compatibility. |
 | Android permissions | OBSERVED | Manifest declares `INTERNET`, `READ_SMS`, `RECEIVE_SMS`, `POST_NOTIFICATIONS`, and `com.farsitel.bazaar.permission.PAY_THROUGH_BAZAAR` among others. These do **not** establish user-facing feature availability. |
 | APK signature verification and signer provenance | NOT VERIFIED | APK signing block magic was observed but **no cryptographic APK signature check** or signer-source comparison was performed. |
-| Source delivery to Cloud / GitHub runner | BLOCKED | ChatGPT runtime can read original attachment; published Codex Cloud and GitHub runner still lack a validated private transfer route. |
+| Source delivery to Cloud / GitHub runner | BLOCKED | The separate analysis runtime read the original attachment. The published Cloud configuration denied the private download host, and the authorized runner received an empty download secret. |
 | Installation, launch, Appium and UI capture | BLOCKED | No target app installation or runtime exploration has occurred. |
 
 The separate ChatGPT byte-level findings were reported on [PR #14](https://github.com/amir-hossien/tarazium/pull/14#issuecomment-7557421119). Do not conflate local static checks with runtime or Cloud-side verification.

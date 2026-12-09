@@ -4,7 +4,7 @@
 
 ```mermaid
 flowchart TD
-    A["OBSERVED · Drive metadata matched"] --> B["BLOCKED · Private transfer to runner"]
+    A["OBSERVED · Drive metadata matched"] --> B["BLOCKED · Runner received an empty download secret"]
     B --> C["NOT VERIFIED · Install and launch"]
     C --> D["NOT VERIFIED · Foreground package and Appium session"]
     D --> E["NOT VERIFIED · Accessible screens and transitions"]

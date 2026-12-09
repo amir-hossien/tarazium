@@ -1,6 +1,6 @@
 # Ragham research pilot
 
-**BLOCKED** — Private Drive metadata was accessible, but no approved path delivered the APK bytes to the workspace or the disposable runner. The pilot also requires explicit permission to test the app and transfer this build to the runner.
+**BLOCKED** — The Product Owner approved testing, private download, and one runner transfer. The single authorized GitHub Actions run received an empty download secret and stopped before retrieving the APK. [Pilot run](https://github.com/amir-hossien/tarazium/actions/runs/48346478962)
 
 **OBSERVED** — The research branch starts from Tarazium's validated Android foundation at `6d366f0664d309ca41cdff52cc5a7dc4d3686ae2`. The pilot has no installation, Appium session, or screen evidence.
 

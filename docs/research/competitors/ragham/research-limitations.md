@@ -4,15 +4,16 @@
 | --- | --- | --- |
 | Private Drive connector | OBSERVED | Authenticated metadata lookup and creation of a short-lived private file reference succeeded. |
 | Workspace download | BLOCKED | The workspace proxy returned HTTP 403 during connection to the reference host. The published Cloud environment configuration rejected a grant for that host. |
-| GitHub runner transfer | BLOCKED | This GitHub integration returned HTTP 403 on the Actions secrets public-key endpoint, and no existing private runner transfer was established. |
+| GitHub runner transfer | BLOCKED | The Product Owner reported saving the secret, but the workflow log showed an empty `RAGHAM_APK_URL`. The job failed its HTTPS input check before download. The integration cannot inspect Actions secret settings. |
 | Workspace emulator | OBSERVED | The workspace had no `/dev/kvm`. The documented foundation uses a separate standard Ubuntu 24.04 GitHub-hosted runner. |
-| Testing authorization | BLOCKED | App testing and transfer to a hosted runner require explicit authorization for this pilot. |
+| Testing authorization | OBSERVED | The Product Owner approved authorized testing, private Drive acquisition, the exact Cloud host grant, and one private transfer to a disposable runner. |
 | App access conditions | NOT VERIFIED | App login, emulator compatibility, account prerequisites, external service dependencies, and subscription restrictions are unknown. |
-| Execution and cleanup | OBSERVED | No APK bytes reached the workspace or runner. No captures, Appium process, emulator, or Android workflow run were created. |
+| Execution and cleanup | OBSERVED | One manual GitHub run failed before download. It removed its temporary APK directory. No APK bytes reached the workspace or runner, no emulator or Appium process started, and no artifacts were uploaded. |
 
-## Resume the bounded pilot
+## Single authorized execution
 
-1. Confirm explicit authorization for app testing and transfer of the build. The simplest zero-cost path for static verification is to attach the APK privately to the session or deliver it through an approved private workspace transfer. Keep it outside Git.
-2. For the requested standard GitHub runner, arrange an approved short-lived download scoped to this file. Have a maintainer with Actions secrets access supply it as a masked temporary credential to the trusted manual run and remove it afterward. Keep the file private and keep the download credential out of dispatch inputs, output, and Git.
-3. Compute the byte count and SHA-256, then inspect the manifest, signature, native ABIs, and split requirements. Run once on API 34 with KVM, ADB, Appium 4.0.2, and UiAutomator2 10.6.0. Verify installation, launch, foreground package, Appium session, UI source, and screenshot locally in the runner. Stop at boundaries that require access beyond the authorized scope.
-4. Record sanitized findings. Clean up the Appium session, emulator, APK, and temporary captures. Build on the repository's existing Android data policy. [Android automation guide](../../../android-automation.md)
+**OBSERVED** — Workflow run `48346478962`, attempt 1, used runner branch `research/ragham-pilot-run` at independently reviewed commit `5703d32343e8143af145a056362b0c9aa15e74ce`. All 16 Android Python regression tests passed. The download step reported “An approved HTTPS download secret is required” and verified temporary directory cleanup. The run used a standard Ubuntu 24.04 runner. [Pilot run](https://github.com/amir-hossien/tarazium/actions/runs/48346478962)
+
+**NOT VERIFIED** — The reason Actions supplied an empty secret is unknown. No cryptographic signing verification, split-package check, installation, Appium session, foreground check, screenshot, or runtime product observation occurred.
+
+For a separately authorized follow-up, a maintainer should verify that the exact name `RAGHAM_APK_URL` is under **Repository secrets** in **Settings → Secrets and variables → Actions** for this repository. A secret stored under **Variables** or a GitHub **Environment** is unavailable to this workflow as configured. Confirm that the private URL produces the original APK without an interactive sign-in and remove the temporary secret after use. Keep the URL and raw captures out of Git, logs, and dispatch inputs. [Android automation guide](../../../android-automation.md)
