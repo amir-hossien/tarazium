@@ -32,7 +32,7 @@ jobs:
              test "$(npm --version | cut -d. -f1)" -ge 10; then
             echo "compatible=true" >> "$GITHUB_OUTPUT"
           fi
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         if: steps.node.outputs.compatible != 'true'
         with:
           node-version: "24.22.3"
